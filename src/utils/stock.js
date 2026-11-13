@@ -16,6 +16,8 @@ export const MOVEMENT_LABELS = {
   restock:     'Restock',
   adjustment:  'Adjustment',
   initial:     'Opening stock',
+  return:      'Customer return',
+  count:       'Stock count',
 }
 
 export const ADJUST_REASONS = [
@@ -102,6 +104,42 @@ export const netSaleChanges = (oldItems, newItems) => {
   return [...map.values()].filter(c => c.delta !== 0)
 }
 
+// ── Stock count ───────────────────────────────────────────────────────────────
+/** One row per type (or per product without types), for counting shelves. */
+export const countRows = (products, variants) => {
+  const rows = []
+  for (const p of products || []) {
+    const vs = variantsOf(variants, p.id)
+    if (vs.length) {
+      for (const v of vs) rows.push({ key: v.id, productId: p.id, variantId: v.id, productName: p.name, name: v.name, stock: v.stock })
+    } else {
+      rows.push({ key: p.id, productId: p.id, variantId: null, productName: p.name, name: '', stock: p.stock || 0 })
+    }
+  }
+  return rows
+}
+
+/**
+ * counts: { [rowKey]: '12' }. Blank = not counted (left alone).
+ * Returns the stock changes needed to make the system match the shelves.
+ */
+export const countChanges = (rows, counts) => {
+  const changes = []
+  const summary = { lines: 0, up: 0, down: 0, invalid: 0 }
+  for (const r of rows) {
+    const raw = counts[r.key]
+    if (raw === '' || raw == null) continue
+    const n = Number(raw)
+    if (!Number.isInteger(n) || n < 0) { summary.invalid++; continue }
+    const delta = n - r.stock
+    if (delta === 0) continue
+    changes.push({ productId: r.productId, variantId: r.variantId || null, delta, type: 'count', reason: 'Stock count' })
+    summary.lines++
+    if (delta > 0) summary.up += delta; else summary.down += -delta
+  }
+  return { changes, summary }
+}
+
 // ── Write: apply a batch of stock changes ─────────────────────────────────────
 /**
  * changes: [{ productId, variantId|null, delta, type, reason?, refId?, unitCost? }]
@@ -162,6 +200,7 @@ export async function applyStockChanges(changes, ctx) {
       balanceAfter: balance,
       unitCost:    c.unitCost ?? null,
       reason:      c.reason || null,
+      supplier:    c.supplier || null,
       refId:       c.refId || null,
       createdAt:   now,
     }

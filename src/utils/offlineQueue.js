@@ -122,7 +122,7 @@ export const syncToSupabase = async (userId, callbacks = {}) => {
   const pendingStock = await getPending('stock')
   for (const record of pendingStock) {
     try {
-      const { local_id, productId, variantId, delta = 0, type, reason, unitCost, productName, variantName } = record
+      const { local_id, productId, variantId, delta = 0, type, reason, unitCost, productName, variantName, supplier } = record
       let balance
       if (variantId) {
         const { data: v, error: vErr } = await sb.from('product_variants').select('stock').eq('id', variantId).single()
@@ -149,7 +149,7 @@ export const syncToSupabase = async (userId, callbacks = {}) => {
           user_id: userId, product_id: productId, variant_id: variantId || null,
           product_name: productName || null, variant_name: variantName || null,
           movement_type: type, qty_change: delta, balance_after: balance,
-          unit_cost: unitCost ?? null, reason: reason || null,
+          unit_cost: unitCost ?? null, reason: reason || null, supplier: supplier || null,
           created_at: record.createdAt || new Date().toISOString(),
         })
       } catch { /* history table not created yet */ }

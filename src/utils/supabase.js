@@ -240,6 +240,7 @@ const mapMovement = m => ({
   balanceAfter: m.balance_after != null ? Number(m.balance_after) : null,
   unitCost:     m.unit_cost != null ? safeNum(m.unit_cost) : null,
   reason:       m.reason,
+  supplier:     m.supplier || '',
   refId:        m.ref_id,
   createdAt:    m.created_at,
 })
@@ -306,7 +307,7 @@ export const apiStock = {
   // Best-effort: a failed history write must never block a sale or restock.
   logMovements: async (rows, userId) => {
     if (!rows?.length || !userId) return false
-    const { error } = await sb.from('stock_movements').insert(rows.map(m => ({
+    const build = withSupplier => rows.map(m => ({
       user_id:       userId,
       product_id:    m.productId || null,
       variant_id:    m.variantId || null,
@@ -317,10 +318,70 @@ export const apiStock = {
       balance_after: m.balanceAfter != null ? Math.trunc(Number(m.balanceAfter)) : null,
       unit_cost:     m.unitCost != null ? safeNum(m.unitCost) : null,
       reason:        safeStr(m.reason, 200),
+      supplier:      safeStr(m.supplier, 80),
       ref_id:        m.refId || null,
       created_at:    m.createdAt || new Date().toISOString(),
-    })))
+      ...(withSupplier ? {} : { supplier: undefined }),
+    }))
+    let { error } = await sb.from('stock_movements').insert(build(true))
+    if (error && isMissingColumn(error)) {
+      // Database not upgraded to Phase 2 yet — save the history without the supplier
+      ;({ error } = await sb.from('stock_movements').insert(build(false).map(({ supplier, ...rest }) => rest)))
+    }
     return !error
+  },
+}
+
+// ── Customer returns / refunds ────────────────────────────────────────────────
+const mapReturn = r => ({
+  id:           r.id,
+  saleId:       r.sale_id,
+  productId:    r.product_id,
+  variantId:    r.variant_id,
+  productName:  r.product_name,
+  variantName:  r.variant_name,
+  qty:          Number(r.qty) || 0,
+  unitPrice:    safeNum(r.unit_price),
+  unitCost:     r.unit_cost != null ? safeNum(r.unit_cost) : null,
+  refundAmount: safeNum(r.refund_amount),
+  refundMethod: r.refund_method || 'cash',
+  restocked:    r.restocked !== false,
+  reason:       r.reason || '',
+  returnedAt:   r.returned_at || r.created_at,
+})
+
+export const apiReturns = {
+  // Never throws: { ready:false } means supabase-stock-phase2.sql has not been run.
+  fetchAll: async () => {
+    try {
+      const { data, error } = await sb.from('sale_returns').select('*').order('returned_at', { ascending: false })
+      if (error) return { rows: [], ready: false }
+      return { rows: (data || []).map(mapReturn), ready: true }
+    } catch {
+      return { rows: [], ready: false }
+    }
+  },
+
+  create: async (rows, userId) => {
+    if (!userId) throw new Error('Not authenticated')
+    const { data, error } = await sb.from('sale_returns').insert(rows.map(r => ({
+      user_id:       userId,
+      sale_id:       r.saleId || null,
+      product_id:    r.productId || null,
+      variant_id:    r.variantId || null,
+      product_name:  safeStr(r.productName, 120) || 'Item',
+      variant_name:  safeStr(r.variantName, 60),
+      qty:           Math.trunc(Number(r.qty) || 0),
+      unit_price:    safeNum(r.unitPrice),
+      unit_cost:     r.unitCost != null ? safeNum(r.unitCost) : null,
+      refund_amount: safeNum(r.refundAmount),
+      refund_method: ['cash', 'transfer', 'none'].includes(r.refundMethod) ? r.refundMethod : 'cash',
+      restocked:     !!r.restocked,
+      reason:        safeStr(r.reason, 200),
+      returned_at:   r.returnedAt || new Date().toISOString(),
+    }))).select()
+    throwIfError(error, 'sale_returns')
+    return (data || []).map(mapReturn)
   },
 }
 

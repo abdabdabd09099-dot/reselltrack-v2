@@ -13,10 +13,22 @@ import { CHART_PAL, GRN, RED, AMB, BLU } from '../data/constants.js'
 import { todayStr, fmtShort, thisWeekRange, thisMonthRange, inRange } from '../utils/helpers.js'
 import { Stat, SecTitle, ChartTip, PieLabel, Icon, Btn } from '../components/UI.jsx'
 import { dailyCash } from '../utils/dailyCash.js'
-import { pricesFor } from '../utils/stock.js'
+import { profitBreakdown, profitAndLoss, inventoryInsights, purchaseSummary } from '../utils/insights.js'
+import { exportProfitLoss } from '../utils/exportExcel.js'
+import { toast } from '../utils/toast.jsx'
 
-export default function Reports({ sales, expenses, lending, borrowing, products, variants, T, L, cur }) {
+// Day (YYYY-MM-DD) on the phone's own clock — for timestamps stored as real instants
+const dayOf = iso => {
+  const d = new Date(iso)
+  if (isNaN(d)) return ''
+  const p = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+const inDayRange = (iso, [a, b]) => { const d = dayOf(iso); return d !== '' && d >= a && d <= b }
+
+export default function Reports({ sales, expenses, lending, borrowing, products, variants, returns, movements, T, L, cur }) {
   const [period, setPeriod] = useState('daily')
+  const [invAll, setInvAll] = useState(false)
   const [cDate,  setCDate]  = useState(todayStr())
   const [cWeek,  setCWeek]  = useState(thisWeekRange()[0])
   const [cMonth, setCMonth] = useState(todayStr().slice(0, 7))
@@ -74,38 +86,20 @@ export default function Reports({ sales, expenses, lending, borrowing, products,
     return Object.values(map).sort((a, b) => b.revenue - a.revenue)
   }, [filtSales])
 
-  // ── Real profit: sale value minus what the goods cost WHEN THEY WERE SOLD ───
-  const profit = useMemo(() => {
-    const prodById = new Map((products || []).map(p => [p.id, p]))
-    const varById  = new Map((variants || []).map(v => [v.id, v]))
-    let revenue = 0, cogs = 0, estimated = 0
-    const rows = new Map()
-    filtSales.forEach(s => (s.items || []).forEach(i => {
-      const qty = i.qty || 0
-      const rev = qty * (i.unitPrice || 0)
-      let unit = i.unitCost, est = false
-      if (unit == null) {                       // sold before costs were saved → estimate
-        const p = prodById.get(i.productId)
-        const v = i.variantId ? varById.get(i.variantId) : null
-        unit = p ? pricesFor(p, v).buy : 0
-        est = true
-      }
-      const cost = qty * unit
-      revenue += rev; cogs += cost; if (est) estimated += 1
-      const label = i.variant ? `${i.productName} · ${i.variant}` : i.productName
-      const r = rows.get(label) || { label, units: 0, revenue: 0, cost: 0, est: false }
-      r.units += qty; r.revenue += rev; r.cost += cost; r.est = r.est || est
-      rows.set(label, r)
-    }))
-    const gross = revenue - cogs
-    return {
-      revenue, cogs, gross, estimated,
-      margin: revenue > 0 ? (gross / revenue) * 100 : 0,
-      rows: [...rows.values()]
-        .map(r => ({ ...r, profit: r.revenue - r.cost, margin: r.revenue > 0 ? ((r.revenue - r.cost) / r.revenue) * 100 : 0 }))
-        .sort((a, b) => b.profit - a.profit),
-    }
-  }, [filtSales, products, variants])
+  // ── Profit & loss, purchases and inventory (shared pure calculations) ──────
+  const filtReturns = (returns || []).filter(r => inDayRange(r.returnedAt, range))
+  const filtMoves   = (movements || []).filter(m => m.type === 'restock' && inDayRange(m.createdAt, range))
+  const bd        = useMemo(() => profitBreakdown(filtSales, filtReturns, products, variants), [filtSales, filtReturns, products, variants])
+  const pnl       = useMemo(() => profitAndLoss(bd, filtExp), [bd, filtExp])
+  const purchases = useMemo(() => purchaseSummary(filtMoves), [filtMoves])
+  const inv       = useMemo(() => inventoryInsights(products, variants, sales), [products, variants, sales])
+
+  const exportPnl = () => {
+    try {
+      const fn = exportProfitLoss({ range, pnl, rows: bd.rows, purchases, symbol: cur(0).replace(/[\d.,\s-]/g, ''), bizName: 'ResellTrack' })
+      toast.success('Saved: ' + fn)
+    } catch (e) { toast.error('Export failed: ' + e.message) }
+  }
 
   // ── Chart series ───────────────────────────────────────────────────────────
   const { series, multiDay } = useMemo(() => {
@@ -133,7 +127,11 @@ export default function Reports({ sales, expenses, lending, borrowing, products,
   // ── Record and compare daily cash flow ────────────────────────────────────
   const recordCashFlow = () => {
     const daySales   = sales.filter(s => s.date.slice(0,10) === cashFlowDate)
-    const calculated = daySales.reduce((a,s) => a + s.amountPaid, 0)
+    // Refunds handed back that day (cash / transfer) reduce what you should be holding
+    const dayRet      = (returns || []).filter(r => dayOf(r.returnedAt) === cashFlowDate)
+    const cashRefunds = dayRet.filter(r => r.refundMethod === 'cash').reduce((a, r) => a + r.refundAmount, 0)
+    const xferRefunds = dayRet.filter(r => r.refundMethod === 'transfer').reduce((a, r) => a + r.refundAmount, 0)
+    const calculated = daySales.reduce((a,s) => a + s.amountPaid, 0) - cashRefunds - xferRefunds
     // Read actual cash from dailyCash utility (saved via Sales page 'Record Cash' button)
     const saved  = dailyCash.getAll()
     const entry  = saved.find(e => e.date === cashFlowDate)
@@ -143,15 +141,15 @@ export default function Reports({ sales, expenses, lending, borrowing, products,
       if (s.paymentMethod==='cash')     return a + s.amountPaid
       if (s.paymentMethod==='split')    return a + (s.cashPaid||0)
       return a
-    }, 0)
+    }, 0) - cashRefunds
     const xferSales = daySales.reduce((a,s) => {
       if (s.paymentMethod==='transfer') return a + s.amountPaid
       if (s.paymentMethod==='split')    return a + (s.transferPaid||0)
       return a
-    }, 0)
+    }, 0) - xferRefunds
     const cashCount = daySales.filter(s => s.paymentMethod==='cash' || s.paymentMethod==='split').length
     const xferCount = daySales.filter(s => s.paymentMethod==='transfer' || s.paymentMethod==='split').length
-    setCashFlowResult({ calculated, actual, diff, txCount: daySales.length, date: cashFlowDate, cashSales, xferSales, cashCount, xferCount, hasEntry: !!entry })
+    setCashFlowResult({ calculated, actual, diff, txCount: daySales.length, date: cashFlowDate, cashSales, xferSales, cashCount, xferCount, hasEntry: !!entry, refunds: cashRefunds + xferRefunds })
   }
 
   const PieCard = ({ title, data, empty, valColor }) => (
@@ -356,6 +354,11 @@ export default function Reports({ sales, expenses, lending, borrowing, products,
               </div>
 
               {/* Cash breakdown by method for the day */}
+              {cashFlowResult.refunds > 0 && (
+                <div style={{ marginTop:10, fontSize:12, color:AMB, fontWeight:600 }}>
+                  Includes − {cur(cashFlowResult.refunds)} of refunds paid out that day.
+                </div>
+              )}
               {cashFlowResult.txCount > 0 && (
                 <div style={{ marginTop:12, display:'grid', gridTemplateColumns:'1fr 1fr', gap:10 }}>
                   <div style={{ background:T.bg, border:`1px solid ${T.border}`, borderRadius:9, padding:'10px 12px' }}>
@@ -415,30 +418,47 @@ export default function Reports({ sales, expenses, lending, borrowing, products,
       </div>
 
       {/* ════════════════════════════════════════════════════════════════════
-          PROFIT & MARGIN — real cost of goods, per product and per type
+          PROFIT & LOSS — with refunds, real cost of goods and running expenses
           ════════════════════════════════════════════════════════════════ */}
-      {profit.rows.length > 0 && (
-        <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: 20, marginBottom: 16 }}>
-          <SecTitle T={T}>💹 Profit &amp; Margin</SecTitle>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px,1fr))', gap: 10, marginBottom: 14 }}>
-            {[
-              { label: 'Sales value',   value: cur(profit.revenue), color: T.textPrimary,                hint: 'Items sold at their price' },
-              { label: 'Cost of goods', value: cur(profit.cogs),    color: AMB,                           hint: 'What they cost you' },
-              { label: 'Gross profit',  value: cur(profit.gross),   color: profit.gross >= 0 ? GRN : RED, hint: 'Sales value − cost' },
-              { label: 'Margin',        value: profit.margin.toFixed(1) + '%', color: profit.margin >= 0 ? BLU : RED, hint: 'Profit ÷ sales value' },
-            ].map((s, i) => (
-              <div key={i} style={{ background: T.bg, border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 12px' }}>
-                <div style={{ fontSize: 9, color: T.textMuted, fontWeight: 700, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>{s.label}</div>
-                <div className="mono" style={{ fontSize: 16, fontWeight: 800, color: s.color }}>{s.value}</div>
-                <div style={{ fontSize: 9, color: T.textMuted, marginTop: 3 }}>{s.hint}</div>
-              </div>
-            ))}
+      <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: 20, marginBottom: 16 }}>
+        <SecTitle T={T} right={<Btn small outline color={T.accent} onClick={exportPnl}>⬇ Export Excel</Btn>}>💹 Profit &amp; Loss</SecTitle>
+        <div style={{ fontSize: 11, color: T.textMuted, marginBottom: 12 }}>{range[0] === range[1] ? range[0] : `${range[0]} → ${range[1]}`}</div>
+        {[
+          { l: 'Sales value',            v: pnl.salesValue },
+          pnl.refunds > 0 && { l: 'Refunds to customers', v: -pnl.refunds },
+          { l: 'Net sales',              v: pnl.netSales, sub: true },
+          { l: 'Cost of goods sold',     v: -pnl.cogs },
+          { l: `Gross profit · ${pnl.grossMargin.toFixed(1)}%`, v: pnl.gross, sub: true, color: pnl.gross >= 0 ? GRN : RED },
+          { l: 'Running expenses',       v: -pnl.opex },
+          { l: 'Net profit',             v: pnl.net, total: true, color: pnl.net >= 0 ? GRN : RED },
+        ].filter(Boolean).map((r, i) => (
+          <div key={i} style={{
+            display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10,
+            padding: r.total ? '12px 0 4px' : '8px 0',
+            borderTop: r.sub || r.total ? `${r.total ? 2 : 1}px solid ${T.border}` : 'none',
+          }}>
+            <span style={{ fontSize: r.total ? 15 : 13, fontWeight: r.sub || r.total ? 700 : 500, color: T.textPrimary }}>{r.l}</span>
+            <span className="mono" style={{ fontSize: r.total ? 20 : 14, fontWeight: r.sub || r.total ? 800 : 600, color: r.color || T.textPrimary }}>
+              {r.v < 0 ? '− ' : ''}{cur(Math.abs(r.v))}
+            </span>
           </div>
-          {profit.estimated > 0 && (
-            <div style={{ fontSize: 11, color: AMB, background: AMB + '12', border: `1px solid ${AMB}33`, borderRadius: 8, padding: '8px 12px', marginBottom: 12, lineHeight: 1.5 }}>
-              ≈ {profit.estimated} sold item{profit.estimated !== 1 ? 's were' : ' was'} recorded before costs were saved, so today's buy price is used for {profit.estimated !== 1 ? 'them' : 'it'} (marked ≈).
-            </div>
-          )}
+        ))}
+        <div style={{ fontSize: 11, color: T.textMuted, lineHeight: 1.6, marginTop: 12 }}>
+          Restocking purchases ({cur(pnl.restockSpend)}) are not subtracted again here — their cost is already in
+          “cost of goods sold” once the goods are sold. This differs from the Profit card above, which is simply money
+          collected minus all expenses.
+        </div>
+        {pnl.estimated > 0 && (
+          <div style={{ fontSize: 11, color: AMB, background: AMB + '12', border: `1px solid ${AMB}33`, borderRadius: 8, padding: '8px 12px', marginTop: 10, lineHeight: 1.5 }}>
+            ≈ {pnl.estimated} sold item{pnl.estimated !== 1 ? 's were' : ' was'} recorded before costs were saved, so today's buy price is used for {pnl.estimated !== 1 ? 'them' : 'it'}.
+          </div>
+        )}
+      </div>
+
+      {/* Profit by product / type */}
+      {bd.rows.length > 0 && (
+        <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: 20, marginBottom: 16 }}>
+          <SecTitle T={T}>📊 Profit by product &amp; type</SecTitle>
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
@@ -449,7 +469,7 @@ export default function Reports({ sales, expenses, lending, borrowing, products,
                 </tr>
               </thead>
               <tbody>
-                {profit.rows.map(r => (
+                {bd.rows.map(r => (
                   <tr key={r.label} style={{ borderBottom: `1px solid ${T.border}22` }}>
                     <td style={{ padding: '10px 12px', fontWeight: 600, color: T.textPrimary }}>{r.est ? '≈ ' : ''}{r.label}</td>
                     <td className="mono" style={{ padding: '10px 12px', textAlign: 'right', fontWeight: 700, color: T.accent }}>{r.units}</td>
@@ -462,6 +482,122 @@ export default function Reports({ sales, expenses, lending, borrowing, products,
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════════
+          PURCHASES — restocks in the period, by supplier
+          ════════════════════════════════════════════════════════════════ */}
+      {purchases.rows.length > 0 && (
+        <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: 20, marginBottom: 16 }}>
+          <SecTitle T={T} right={<span className="mono" style={{ fontSize: 13, fontWeight: 800, color: AMB }}>{cur(purchases.total)}</span>}>🛒 Purchases (restocks)</SecTitle>
+          <div style={{ display: 'grid', gap: 6, marginBottom: 14 }}>
+            {purchases.bySupplier.map(s => (
+              <div key={s.supplier} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, background: T.bg, border: `1px solid ${T.border}`, borderRadius: 8, padding: '8px 12px', fontSize: 13 }}>
+                <span style={{ color: s.supplier === 'No supplier' ? T.textMuted : T.textPrimary, fontWeight: 600 }}>{s.supplier}</span>
+                <span style={{ color: T.textSecondary }}>{s.count} restock{s.count !== 1 ? 's' : ''} · {s.units} units · <strong className="mono" style={{ color: T.textPrimary }}>{cur(s.total)}</strong></span>
+              </div>
+            ))}
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+              <thead>
+                <tr style={{ background: T.surfaceHigh }}>
+                  {['Date', 'Item', 'Qty × cost', 'Total', 'Supplier'].map((h, i) => (
+                    <th key={i} style={{ textAlign: i >= 2 && i <= 3 ? 'right' : 'left', padding: '8px 10px', fontSize: 10, color: T.textMuted, fontWeight: 700, textTransform: 'uppercase', whiteSpace: 'nowrap', borderBottom: `2px solid ${T.border}` }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {purchases.rows.slice(0, 15).map((r, i) => (
+                  <tr key={i} style={{ borderBottom: `1px solid ${T.border}22` }}>
+                    <td style={{ padding: '8px 10px', color: T.textSecondary, whiteSpace: 'nowrap' }}>{fmtShort(r.date)}</td>
+                    <td style={{ padding: '8px 10px', color: T.textPrimary, fontWeight: 500 }}>{r.name}</td>
+                    <td className="mono" style={{ padding: '8px 10px', textAlign: 'right', color: T.textSecondary, whiteSpace: 'nowrap' }}>{r.qty} × {cur(r.unitCost)}</td>
+                    <td className="mono" style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700, color: T.textPrimary }}>{cur(r.total)}</td>
+                    <td style={{ padding: '8px 10px', color: r.supplier ? T.textPrimary : T.textMuted }}>{r.supplier || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {purchases.rows.length > 15 && <div style={{ fontSize: 11, color: T.textMuted, marginTop: 8 }}>Showing the latest 15 of {purchases.rows.length}. The Excel export lists totals by supplier.</div>}
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════════
+          INVENTORY INSIGHTS — stock value, dead stock, fast and slow movers
+          (always "now", looking back 30 days — not tied to the period above)
+          ════════════════════════════════════════════════════════════════ */}
+      {inv.rows.length > 0 && (
+        <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: 20, marginBottom: 16 }}>
+          <SecTitle T={T}>🗃️ Inventory insights</SecTitle>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px,1fr))', gap: 10, marginBottom: 16 }}>
+            {[
+              { label: 'Units in stock',  value: inv.totals.units,                              color: T.textPrimary },
+              { label: 'Stock at cost',   value: cur(inv.totals.costValue),                     color: AMB },
+              { label: 'Stock at price',  value: cur(inv.totals.retailValue),                   color: BLU },
+              { label: 'Possible profit', value: cur(inv.totals.retailValue - inv.totals.costValue), color: GRN },
+            ].map((s, i) => (
+              <div key={i} style={{ background: T.bg, border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 12px' }}>
+                <div style={{ fontSize: 9, color: T.textMuted, fontWeight: 700, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 4 }}>{s.label}</div>
+                <div className="mono" style={{ fontSize: 15, fontWeight: 800, color: s.color }}>{s.value}</div>
+              </div>
+            ))}
+          </div>
+
+          {[
+            { title: '🔥 Fast movers', hint: `Most units sold in the last ${inv.days} days`, rows: inv.fast, color: GRN,
+              note: r => `${r.sold} sold · ${r.stock} left${r.daysCover != null ? ` · ~${Math.round(r.daysCover)} days of stock` : ''}` },
+            { title: '🐢 Slow movers', hint: 'More than 90 days of stock at the current pace', rows: inv.slow.slice(0, 8), color: AMB,
+              note: r => `${r.sold} sold · ${r.stock} left · ${cur(r.costValue)} tied up` },
+            { title: '🧊 Dead stock', hint: `In stock but not sold in ${inv.days} days`, rows: inv.dead.slice(0, 8), color: RED,
+              note: r => `${r.stock} units · ${cur(r.costValue)} tied up${r.lastSold ? ` · last sold ${fmtShort(r.lastSold)}` : ' · never sold'}` },
+          ].map(sec => (
+            <div key={sec.title} style={{ marginBottom: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13, fontWeight: 700, color: T.textPrimary }}>{sec.title}</span>
+                <span style={{ fontSize: 10, color: T.textMuted }}>{sec.hint}</span>
+              </div>
+              {sec.rows.length === 0
+                ? <div style={{ fontSize: 12, color: T.textMuted, padding: '4px 0' }}>None — good.</div>
+                : sec.rows.map(r => (
+                  <div key={r.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '7px 10px', marginBottom: 4,
+                    background: sec.color + '0d', border: `1px solid ${sec.color}33`, borderRadius: 8, fontSize: 12 }}>
+                    <span style={{ color: T.textPrimary, fontWeight: 600 }}>{r.name}</span>
+                    <span style={{ color: T.textSecondary, textAlign: 'right' }}>{sec.note(r)}</span>
+                  </div>
+                ))}
+            </div>
+          ))}
+
+          <div style={{ fontSize: 13, fontWeight: 700, color: T.textPrimary, margin: '16px 0 6px' }}>Stock value by item</div>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+              <thead>
+                <tr style={{ background: T.surfaceHigh }}>
+                  {['Item', 'Units', 'At cost', 'At price'].map((h, i) => (
+                    <th key={i} style={{ textAlign: i === 0 ? 'left' : 'right', padding: '8px 10px', fontSize: 10, color: T.textMuted, fontWeight: 700, textTransform: 'uppercase', borderBottom: `2px solid ${T.border}` }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {(invAll ? inv.rows : inv.rows.slice(0, 10)).map(r => (
+                  <tr key={r.key} style={{ borderBottom: `1px solid ${T.border}22` }}>
+                    <td style={{ padding: '8px 10px', color: T.textPrimary, fontWeight: 500 }}>{r.name}</td>
+                    <td className="mono" style={{ padding: '8px 10px', textAlign: 'right', color: r.stock === 0 ? RED : T.textPrimary, fontWeight: 700 }}>{r.stock}</td>
+                    <td className="mono" style={{ padding: '8px 10px', textAlign: 'right', color: T.textSecondary }}>{cur(r.costValue)}</td>
+                    <td className="mono" style={{ padding: '8px 10px', textAlign: 'right', color: T.textSecondary }}>{cur(r.retailValue)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {inv.rows.length > 10 && (
+            <div style={{ textAlign: 'center', marginTop: 10 }}>
+              <Btn small outline color={T.textSecondary} onClick={() => setInvAll(v => !v)}>{invAll ? 'Show fewer' : `Show all ${inv.rows.length}`}</Btn>
+            </div>
+          )}
         </div>
       )}
 

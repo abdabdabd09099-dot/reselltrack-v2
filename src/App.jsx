@@ -3,7 +3,7 @@
 // Flow: Landing → Demo (optional) → Auth → Full App
 // ─────────────────────────────────────────────────────────────────────────────
 import { useState, useEffect } from 'react'
-import { sb, signOut, apiProducts, apiSales, apiExpenses, apiLending, apiBorrowing, apiStock, runMigrations } from './utils/supabase.js'
+import { sb, signOut, apiProducts, apiSales, apiExpenses, apiLending, apiBorrowing, apiStock, apiReturns, runMigrations } from './utils/supabase.js'
 import SyncBadge from './components/SyncBadge.jsx'
 import { CURRENCIES, THEMES, LANGS, DEFAULT_SETTINGS } from './data/constants.js'
 import { loadSettings, saveSettings } from './utils/helpers.js'
@@ -12,6 +12,7 @@ import { useDemo, DEMO_LIMIT } from './hooks/useDemo.js'
 
 // ── Pages ─────────────────────────────────────────────────────────────────────
 import Landing       from './pages/Landing.jsx'
+import FreeCalculator from './pages/FreeCalculator.jsx'
 import AuthScreen    from './pages/AuthScreen.jsx'
 import Dashboard     from './pages/Dashboard.jsx'
 import Products      from './pages/Products.jsx'
@@ -68,6 +69,9 @@ export default function App() {
   const [variants,   setVariants]   = useState([])
   const [movements,  setMovements]  = useState([])
   const [stockReady, setStockReady] = useState(true)   // false until supabase-stock-phase1.sql is run
+  // Customer returns / refunds (supabase-stock-phase2.sql)
+  const [returns,      setReturns]      = useState([])
+  const [returnsReady, setReturnsReady] = useState(true)
 
   // ── Demo data ──────────────────────────────────────────────────────────────
   const {
@@ -102,10 +106,11 @@ export default function App() {
   // ── Load everything from the database (one place, used 3 ways) ─────────────
   const loadAll = () => Promise.all([
     apiProducts.fetch(), apiSales.fetch(), apiExpenses.fetch(),
-    apiLending.fetch(), apiBorrowing.fetch(), apiStock.fetchAll(),
-  ]).then(([p, s, e, l, b, st]) => {
+    apiLending.fetch(), apiBorrowing.fetch(), apiStock.fetchAll(), apiReturns.fetchAll(),
+  ]).then(([p, s, e, l, b, st, rt]) => {
     setProducts(p); setSales(s); setExpenses(e); setLending(l); setBorrowing(b)
     setVariants(st.variants); setMovements(st.movements); setStockReady(st.ready)
+    setReturns(rt.rows); setReturnsReady(rt.ready)
   })
 
   // ── Load data + run migrations (real users only) ───────────────────────────
@@ -163,15 +168,15 @@ export default function App() {
   const shared = { T, L, cur }
 
   // ── Handlers ───────────────────────────────────────────────────────────────
-  const enterDemo = () => { setVariants([]); setMovements([]); setIsDemo(true); setView('app') }
-  const goSignUp  = () => { setVariants([]); setMovements([]); setIsDemo(false); setView('auth') }
+  const enterDemo = () => { setVariants([]); setMovements([]); setReturns([]); setIsDemo(true); setView('app') }
+  const goSignUp  = () => { setVariants([]); setMovements([]); setReturns([]); setIsDemo(false); setView('auth') }
   const goSignIn  = () => setView('auth')
 
   const handleSignOut = () => {
     signOut()
     setUser(null)
     setProducts([]); setSales([]); setExpenses([]); setLending([]); setBorrowing([])
-    setVariants([]); setMovements([])
+    setVariants([]); setMovements([]); setReturns([])
     setView('landing')
   }
 
@@ -181,7 +186,17 @@ export default function App() {
   }
 
   if (view === 'landing') {
-    return <Landing onSignUp={goSignUp} onDemo={enterDemo} />
+    return <Landing onSignUp={goSignUp} onDemo={enterDemo} onCalc={() => setView('calc')} />
+  }
+
+  // ── FREE PRICE CALCULATOR (no account needed) ──────────────────────────────
+  if (view === 'calc') {
+    return (
+      <>
+        <style>{buildCss({ ...THEMES.light, themeName: 'light' })}</style>
+        <FreeCalculator T={{ ...THEMES.light, themeName: 'light' }} cur={cur} onBack={() => setView('landing')} onSignUp={goSignUp} onDemo={enterDemo} />
+      </>
+    )
   }
 
   // ── AUTH ───────────────────────────────────────────────────────────────────
@@ -312,11 +327,11 @@ export default function App() {
 
             {/* ── Page routing ── */}
             {page === 'dashboard' && <Dashboard products={P} variants={variants} sales={S} expenses={E} lending={LD} borrowing={B} {...shared} />}
-            {page === 'products'  && <Products  products={P} setProducts={setP} variants={variants} setVariants={setVariants} movements={movements} setMovements={setMovements} stockReady={isDemo ? true : stockReady} userId={userId} isDemo={isDemo} demoApi={demoApi} onDemoLimit={() => setDemoLimitHit(true)} {...shared} />}
-            {page === 'sales'     && <Sales     products={P} setProducts={setP} variants={variants} setVariants={setVariants} movements={movements} setMovements={setMovements} stockReady={isDemo ? true : stockReady} sales={S} setSales={setS} lending={LD} setLending={setLD} userId={userId} isDemo={isDemo} demoApi={demoApi} onDemoLimit={() => setDemoLimitHit(true)} {...shared} />}
+            {page === 'products'  && <Products  products={P} setProducts={setP} variants={variants} setVariants={setVariants} movements={movements} setMovements={setMovements} stockReady={isDemo ? true : stockReady} phase2Ready={isDemo ? true : returnsReady} userId={userId} isDemo={isDemo} demoApi={demoApi} onDemoLimit={() => setDemoLimitHit(true)} {...shared} />}
+            {page === 'sales'     && <Sales     products={P} setProducts={setP} variants={variants} setVariants={setVariants} movements={movements} setMovements={setMovements} stockReady={isDemo ? true : stockReady} returns={returns} setReturns={setReturns} returnsReady={isDemo ? true : returnsReady} sales={S} setSales={setS} lending={LD} setLending={setLD} userId={userId} isDemo={isDemo} demoApi={demoApi} onDemoLimit={() => setDemoLimitHit(true)} {...shared} />}
             {page === 'expenses'  && <Expenses  expenses={E} setExpenses={setE} products={P} setProducts={setP} variants={variants} setVariants={setVariants} movements={movements} setMovements={setMovements} stockReady={isDemo ? true : stockReady} userId={userId} isDemo={isDemo} demoApi={demoApi} {...shared} />}
             {page === 'lend'      && <LendBorrow lending={LD} setLending={setLD} borrowing={B} setBorrowing={setB} userId={userId} isDemo={isDemo} demoApi={demoApi} {...shared} />}
-            {page === 'reports'   && <Reports   sales={S} expenses={E} lending={LD} borrowing={B} products={P} variants={variants} {...shared} />}
+            {page === 'reports'   && <Reports   sales={S} expenses={E} lending={LD} borrowing={B} products={P} variants={variants} returns={returns} movements={movements} {...shared} />}
             {page === 'calculator' && <PriceCalculator T={T} cur={cur} products={P} />}
             {page === 'settings'  && <Settings  settings={settings} setSettings={setSettings} user={user} onSignOut={handleSignOut} products={P} sales={S} expenses={E} lending={LD} borrowing={B} {...shared} />}
           </div>

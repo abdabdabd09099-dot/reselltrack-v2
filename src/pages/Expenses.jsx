@@ -30,17 +30,19 @@ const InfoTile = ({ label, value, color, T }) => (
   </div>
 )
 
-export default function Expenses({ expenses, setExpenses, products, setProducts, variants, setVariants, setMovements, stockReady, userId, T, L, cur, isDemo, demoApi }) {
+export default function Expenses({ expenses, setExpenses, products, setProducts, variants, setVariants, movements, setMovements, stockReady, userId, T, L, cur, isDemo, demoApi }) {
   const [show,   setShow]   = useState(false)
   const [saving, setSaving] = useState(false)
 
-  const blank = { desc:'', category:'', amount:'', date:todayStr(), notes:'', restockProductId:'', restockVariantId:'', restockQty:1, restockUnitPrice:0 }
+  const blank = { desc:'', category:'', amount:'', date:todayStr(), notes:'', restockProductId:'', restockVariantId:'', restockSupplier:'', restockQty:1, restockUnitPrice:0 }
   const [form, setForm] = useState(blank)
   const sf = (k,v) => setForm(f => ({ ...f, [k]:v }))
 
   const isRestocking        = form.category === 'Restocking'
   const selectedProduct     = products.find(p => p.id === form.restockProductId)
   const typed               = selectedProduct ? hasTypes(variants, selectedProduct.id) : false
+  // Suppliers used before — offered as suggestions while typing
+  const suppliers           = [...new Set((movements || []).filter(m => m.type === 'restock' && m.supplier).map(m => m.supplier))]
   const selectedVariant     = form.restockVariantId ? variants.find(v => v.id === form.restockVariantId) : null
   const ready               = !!selectedProduct && (!typed || !!selectedVariant)   // typed products need a type first
   const prices              = selectedProduct ? pricesFor(selectedProduct, selectedVariant) : { buy: 0, sell: 0 }
@@ -120,6 +122,7 @@ export default function Expenses({ expenses, setExpenses, products, setProducts,
           await applyStockChanges([{
             productId: form.restockProductId, variantId: form.restockVariantId || null,
             delta: qty, type: 'restock', unitCost: unitCost || null, reason: form.desc,
+            supplier: form.restockSupplier.trim() || undefined,
           }], { products, variants, userId, isDemo, offline, stockReady, setProducts, setVariants, setMovements })
 
           // Latest buy price → future sales calculate profit from it
@@ -281,6 +284,13 @@ export default function Expenses({ expenses, setExpenses, products, setProducts,
                     </Lbl>
                   </div>
 
+                  <div style={{ marginTop:12 }}>
+                    <Lbl label="Bought from (optional)" T={T}>
+                      <input list="rt-suppliers" value={form.restockSupplier} maxLength={80} placeholder="Supplier or shop name"
+                        onChange={e => setForm(f => ({ ...f, restockSupplier: e.target.value }))} />
+                      <datalist id="rt-suppliers">{suppliers.map(s => <option key={s} value={s} />)}</datalist>
+                    </Lbl>
+                  </div>
                   {+form.restockUnitPrice > 0 && +form.restockUnitPrice !== prices.buy && (
                     <div style={{ fontSize:11, color:AMB, marginTop:10, lineHeight:1.5 }}>
                       Buy price{selectedVariant ? ` for ${selectedVariant.name}` : ''} will update from {cur(prices.buy)} to {cur(+form.restockUnitPrice)} —

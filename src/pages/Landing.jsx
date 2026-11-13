@@ -70,7 +70,7 @@ function Counter({ target, prefix = '', dur = 1200 }) {
 const BAR_DATA = [40, 65, 30, 80, 55, 90, 72]
 const BAR_COLORS = ['#F5A62355','#F5A62377','#F5A62355','#F5A623','#F5A62377','#F5A623cc','#F5A623bb']
 
-export default function Landing({ onSignUp, onDemo, onPrivacy }) {
+export default function Landing({ onSignUp, onDemo, onCalc, onPrivacy }) {
   const [barAnim, setBarAnim] = useState(false)
 
   useEffect(() => {
@@ -129,6 +129,11 @@ export default function Landing({ onSignUp, onDemo, onPrivacy }) {
             <button className="lp-btn-ghost" onClick={onDemo}>
               👀 Try the Demo First
             </button>
+            {onCalc && (
+              <button className="lp-btn-ghost" onClick={onCalc}>
+                🧮 Free Price Calculator
+              </button>
+            )}
           </div>
           <p style={{ fontSize: 12, color: '#94A3B8', marginTop: 16 }}>No credit card. No commitment. 2 free records to test.</p>
         </section>

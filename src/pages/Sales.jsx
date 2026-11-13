@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { apiSales, apiLending, sb, insertSaleItems } from '../utils/supabase.js'
+import { apiSales, apiLending, apiReturns, sb, insertSaleItems } from '../utils/supabase.js'
+import { saleProfit, returnedQty, returnableQty } from '../utils/insights.js'
 import { saveOffline } from '../utils/offlineQueue.js'
 import { GRN, RED, AMB, BLU } from '../data/constants.js'
 import { todayStr, fmtDT, thisWeekRange, thisMonthRange, inRange } from '../utils/helpers.js'
@@ -32,12 +33,21 @@ function EditTimer({ saleDate }) {
   return <span style={{ fontSize:10, background:AMB+'22', color:AMB, border:`1px solid ${AMB}44`, borderRadius:4, padding:'2px 6px', fontWeight:600, whiteSpace:'nowrap' }}>✏️ {remaining}</span>
 }
 
-export default function Sales({ products, setProducts, variants, setVariants, setMovements, stockReady, sales, setSales, lending, setLending, userId, T, L, cur, isDemo, demoApi, onDemoLimit }) {
+export default function Sales({ products, setProducts, variants, setVariants, setMovements, stockReady, returns, setReturns, returnsReady, sales, setSales, lending, setLending, userId, T, L, cur, isDemo, demoApi, onDemoLimit }) {
   const [show,      setShow]      = useState(false)
   const [editSale,  setEditSale]  = useState(null)
   const [saving,    setSaving]    = useState(false)
   const [now,       setNow]       = useState(Date.now())
   const [itemWarn,  setItemWarn]  = useState('')
+
+  // ── Customer return / refund ───────────────────────────────────────────────
+  const [retSale,    setRetSale]    = useState(null)      // the sale being returned (null = closed)
+  const [retQty,     setRetQty]     = useState({})        // { 'productId|variantId': '2' }
+  const [retMethod,  setRetMethod]  = useState('cash')
+  const [retRefund,  setRetRefund]  = useState('')
+  const [retTouched, setRetTouched] = useState(false)     // true once the refund amount is typed by hand
+  const [retRestock, setRetRestock] = useState(true)
+  const [retReason,  setRetReason]  = useState('')
 
   // ── Daily cash recording ────────────────────────────────────────────────────
   const [showCashModal, setShowCashModal] = useState(false)
@@ -186,6 +196,9 @@ export default function Sales({ products, setProducts, variants, setVariants, se
 
   // ── Open edit ──────────────────────────────────────────────────────────────
   const openEdit = s => {
+    if ((returns || []).some(r => r.saleId === s.id)) {
+      return toast.warn("This sale has a return recorded, so it can't be edited.")
+    }
     const d = new Date(s.date)
     setEditSale(s)
     setForm({
@@ -213,7 +226,8 @@ export default function Sales({ products, setProducts, variants, setVariants, se
       // Every item goes back to the exact product / type it came from
       const res = await applyStockChanges(
         (s.items || []).filter(i => i.productId).map(i => ({
-          productId: i.productId, variantId: i.variantId || null, delta: i.qty,
+          productId: i.productId, variantId: i.variantId || null,
+          delta: i.qty - returnedQty(returns, s.id, i.productId, i.variantId),
           type: 'sale_delete', reason: `Sale to ${s.customerName} deleted`,
           refId: isDemo ? null : s.id, unitCost: i.unitCost ?? null,
         })),
@@ -222,6 +236,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
       if (res.skipped.length) toast.warn('Some units could not be returned to a type. Use Stock → Adjust on the product.')
       setSales(ss => ss.filter(x => x.id !== s.id))
       setLending(ls => ls.filter(l => l.saleId !== s.id))
+      setReturns(rs => (rs || []).filter(r => r.saleId !== s.id))
     } catch(e) { toast.error('Delete failed: ' + e.message) }
   }
 
@@ -330,6 +345,79 @@ export default function Sales({ products, setProducts, variants, setVariants, se
       }
       setShow(false); setForm(mkBlank()); setItemWarn('')
     } catch(e) { toast.error('Save failed: ' + e.message) }
+    setSaving(false)
+  }
+
+  // ── Return: open ───────────────────────────────────────────────────────────
+  const openReturn = s => {
+    if (!isDemo && !returnsReady) return toast.warn('Run supabase-stock-phase2.sql in Supabase first (it adds returns and refunds).')
+    if (!isDemo && !isOnline()) return toast.error('Go online to record a return.')
+    if (!(s.items || []).some(i => i.productId && returnableQty(s, i, returns) > 0)) {
+      return toast.info('Everything in this sale has already been returned.')
+    }
+    setRetSale(s); setRetQty({}); setRetMethod('cash'); setRetRefund(''); setRetTouched(false); setRetRestock(true); setRetReason('')
+  }
+
+  // Lines of the sale being returned, with how many units can still come back
+  const retLines = retSale
+    ? (retSale.items || []).filter(i => i.productId).map(i => {
+        const key = `${i.productId}|${i.variantId || ''}`
+        const max = returnableQty(retSale, i, returns)
+        const qty = Math.min(max, Math.max(0, Math.trunc(Number(retQty[key]) || 0)))
+        return { item: i, key, max, qty }
+      })
+    : []
+  const retAuto   = retLines.reduce((a, l) => a + l.qty * (l.item.unitPrice || 0), 0)
+  const retAmount = retTouched ? Math.max(0, Number(retRefund) || 0) : retAuto
+
+  // ── Return: save ───────────────────────────────────────────────────────────
+  const saveReturn = async () => {
+    const lines = retLines.filter(l => l.qty > 0)
+    if (!lines.length) return toast.error('Enter how many units are coming back.')
+    if (!isDemo && !isOnline()) return toast.error('Go online to record a return.')
+
+    // Share the refund between the lines in proportion to their value
+    const weights = lines.map(l => l.qty * (l.item.unitPrice || 0))
+    const wSum    = weights.reduce((a, w) => a + w, 0)
+    let   left    = Math.round(retAmount * 100) / 100
+    const now     = new Date().toISOString()
+    const rows = lines.map((l, idx) => {
+      const last  = idx === lines.length - 1
+      const share = last ? left : Math.round((wSum > 0 ? retAmount * weights[idx] / wSum : retAmount / lines.length) * 100) / 100
+      left = Math.round((left - share) * 100) / 100
+      const p = products.find(x => x.id === l.item.productId)
+      const v = l.item.variantId ? variants.find(x => x.id === l.item.variantId) : null
+      return {
+        saleId: retSale.id, productId: l.item.productId, variantId: l.item.variantId || null,
+        productName: l.item.productName, variantName: l.item.variant || null,
+        qty: l.qty, unitPrice: l.item.unitPrice || 0,
+        unitCost: l.item.unitCost != null ? l.item.unitCost : pricesFor(p, v).buy,
+        refundAmount: share, refundMethod: retAmount > 0 ? retMethod : 'none',
+        restocked: retRestock, reason: retReason.trim(), returnedAt: now,
+      }
+    })
+
+    setSaving(true)
+    try {
+      const created = isDemo
+        ? rows.map((r, i) => ({ ...r, id: 'demo-r-' + Date.now() + '-' + i }))
+        : await apiReturns.create(rows, userId)
+      setReturns(rs => [...created, ...(rs || [])])
+
+      if (retRestock) {
+        try {
+          const res = await applyStockChanges(rows.map(r => ({
+            productId: r.productId, variantId: r.variantId, delta: r.qty, type: 'return',
+            reason: `Return from ${retSale.customerName}`, refId: isDemo ? null : retSale.id, unitCost: r.unitCost,
+          })), stockCtx())
+          if (res.skipped.length) toast.warn('Some units could not be put back on a type. Use Products → Stock → Adjust.')
+        } catch (e) {
+          toast.warn('Return saved, but stock was not updated (' + e.message + '). Use Products → Stock → Adjust.')
+        }
+      }
+      toast.success(retAmount > 0 ? `Return saved — refund ${cur(retAmount)}.` : 'Return saved.')
+      setRetSale(null)
+    } catch (e) { toast.error('Return failed: ' + e.message) }
     setSaving(false)
   }
 
@@ -450,7 +538,19 @@ export default function Sales({ products, setProducts, variants, setVariants, se
               {s.contact && <div style={{ fontSize:11, color:T.textSecondary }}>{s.contact}</div>}
             </div>,
             <div>{s.items.map((i,x) => <div key={x} style={{ fontSize:11, color:T.textSecondary }}>{i.productName} ×{i.qty}{i.variant?` (${i.variant})`:''}</div>)}</div>,
-            <span className="mono" style={{ fontWeight:600, color:T.textPrimary }}>{cur(s.totalAmount)}</span>,
+            (() => {
+              const pf = saleProfit(s, products, variants)
+              return (
+                <div>
+                  <span className="mono" style={{ fontWeight:600, color:T.textPrimary }}>{cur(s.totalAmount)}</span>
+                  {(s.items || []).length > 0 && (
+                    <div style={{ fontSize:10, marginTop:2, fontWeight:600, whiteSpace:'nowrap', color: pf.profit >= 0 ? GRN : RED }}>
+                      {pf.estimated ? '≈ ' : ''}Profit {cur(pf.profit)} · {pf.margin.toFixed(0)}%
+                    </div>
+                  )}
+                </div>
+              )
+            })(),
             <span className="mono" style={{ color:GRN }}>{cur(s.amountPaid)}</span>,
             <span className="mono" style={{ color:s.balance>0?RED:T.textMuted }}>{s.balance>0?cur(s.balance):'—'}</span>,
             <div style={{ display:'flex', flexDirection:'column', gap:2 }}>
@@ -465,7 +565,12 @@ export default function Sales({ products, setProducts, variants, setVariants, se
                 </Badge>
               )}
             </div>,
-            s.status==='Paid' ? <Badge color={GRN}>✅ {L.paid}</Badge> : s.status==='Partial' ? <Badge color={AMB}>{L.partial}</Badge> : <Badge color={RED}>{L.unpaid}</Badge>,
+            <div style={{ display:'flex', flexDirection:'column', gap:3, alignItems:'flex-start' }}>
+              {s.status==='Paid' ? <Badge color={GRN}>✅ {L.paid}</Badge> : s.status==='Partial' ? <Badge color={AMB}>{L.partial}</Badge> : <Badge color={RED}>{L.unpaid}</Badge>}
+              {(returns || []).some(r => r.saleId === s.id) && (
+                <Badge color={BLU}>↩ Returned {cur((returns || []).filter(r => r.saleId === s.id).reduce((a, r) => a + r.refundAmount, 0))}</Badge>
+              )}
+            </div>,
             <div style={{ display:'flex', flexDirection:'column', gap:5, alignItems:'flex-start' }}>
               {isEditable(s) && (
                 <div style={{ display:'flex', alignItems:'center', gap:5 }}>
@@ -479,6 +584,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
                 style={{ opacity: isEditable(s) ? 1 : 0.38, cursor: isEditable(s) ? 'pointer' : 'not-allowed' }}>
                 {isEditable(s) ? 'Delete' : '🔒 Locked'}
               </Btn>
+              {(s.items || []).some(i => i.productId) && <Btn small outline color={BLU} onClick={() => openReturn(s)}>↩ Return</Btn>}
               {s.status !== 'Paid' && <Btn small color={GRN} icon="check" onClick={() => markPaid(s.id)}>{L.markPaid}</Btn>}
             </div>,
           ])}
@@ -695,6 +801,73 @@ export default function Sales({ products, setProducts, variants, setVariants, se
       )}
 
       {/* ── Daily Cash Recording Modal ── */}
+      {/* ── Return / refund modal ── */}
+      {retSale && (
+        <Modal title={`↩ Return — ${retSale.customerName}`} onClose={() => setRetSale(null)} wide T={T}>
+          <p style={{ fontSize:12, color:T.textMuted, lineHeight:1.6, marginBottom:12 }}>
+            Choose the units the customer is bringing back. The original sale stays as it was; the refund is recorded separately.
+          </p>
+
+          {retLines.map(l => (
+            <div key={l.key} style={{ background:T.bg, border:`1px solid ${T.border}`, borderRadius:10, padding:'10px 12px', marginBottom:8,
+              display:'grid', gridTemplateColumns:'1fr 74px', gap:10, alignItems:'center', opacity: l.max === 0 ? 0.5 : 1 }}>
+              <div style={{ minWidth:0 }}>
+                <div style={{ fontSize:13, fontWeight:600, color:T.textPrimary }}>
+                  {l.item.productName}{l.item.variant ? ` · ${l.item.variant}` : ''}
+                </div>
+                <div style={{ fontSize:11, color:T.textMuted }}>
+                  {cur(l.item.unitPrice)} each · {l.max === 0 ? 'all returned' : `up to ${l.max} can come back`}
+                </div>
+              </div>
+              <input type="number" inputMode="numeric" min="0" max={l.max} disabled={l.max === 0}
+                value={retQty[l.key] ?? ''} placeholder="0"
+                onChange={e => setRetQty(q => ({ ...q, [l.key]: e.target.value }))}
+                style={{ padding:'7px 8px', textAlign:'center', fontWeight:700 }} />
+            </div>
+          ))}
+
+          <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, marginTop:14 }} className="g2">
+            <Lbl label="Refund amount" T={T}>
+              <input type="number" min="0" value={retTouched ? retRefund : (retAuto || '')} placeholder="0"
+                onChange={e => { setRetTouched(true); setRetRefund(e.target.value) }} />
+            </Lbl>
+            <Lbl label="Refund paid by" T={T}>
+              <select value={retMethod} onChange={e => setRetMethod(e.target.value)}>
+                <option value="cash">💵 Cash</option>
+                <option value="transfer">📲 Transfer</option>
+                <option value="none">No money back (credit)</option>
+              </select>
+            </Lbl>
+          </div>
+
+          <label style={{ display:'flex', alignItems:'center', gap:8, fontSize:13, color:T.textPrimary, margin:'14px 0 4px', cursor:'pointer' }}>
+            <input type="checkbox" checked={retRestock} onChange={e => setRetRestock(e.target.checked)} style={{ width:18, height:18, accentColor:T.accent }} />
+            Put the units back in stock
+          </label>
+          <div style={{ fontSize:11, color:T.textMuted, marginBottom:12, paddingLeft:26 }}>
+            Untick this for damaged items — they are not added back, and their cost stays a loss.
+          </div>
+
+          <Lbl label="Reason (optional)" T={T}>
+            <input value={retReason} onChange={e => setRetReason(e.target.value)} placeholder="e.g. wrong size" />
+          </Lbl>
+
+          {retSale.balance > 0 && (
+            <div style={{ fontSize:11, color:AMB, background:AMB+'12', border:`1px solid ${AMB}33`, borderRadius:8, padding:'8px 12px', marginTop:12, lineHeight:1.5 }}>
+              This customer still owes {cur(retSale.balance)} on this sale. A refund here does not change that balance —
+              if they should owe less, adjust it in Lend / Borrow.
+            </div>
+          )}
+
+          <div style={{ display:'flex', gap:10, marginTop:18, justifyContent:'flex-end' }}>
+            <Btn outline color={T.textSecondary} onClick={() => setRetSale(null)}>Cancel</Btn>
+            <Btn onClick={saveReturn} disabled={saving || retLines.every(l => l.qty === 0)}>
+              {saving ? 'Saving…' : `Save return${retAmount > 0 ? ` · refund ${cur(retAmount)}` : ''}`}
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
       {showCashModal && (
         <Modal title={L.recordCash || 'Record Daily Cash'} onClose={() => { setShowCashModal(false); setCashAmount(''); setCashNote(''); setCashSaved(false) }} T={T}>
           <p style={{ fontSize:13, color:T.textSecondary, marginBottom:16, lineHeight:1.6 }}>

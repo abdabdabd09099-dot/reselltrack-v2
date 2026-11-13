@@ -15,7 +15,7 @@ import { Badge, Btn, Modal, Field, Stat, Tbl } from '../components/UI.jsx'
 import { toast } from '../utils/toast.jsx'
 import {
   applyStockChanges, recordMovements, variantsOf, hasTypes, stockOf, pricesFor,
-  productStatus, statusOf, MOVEMENT_LABELS, ADJUST_REASONS,
+  productStatus, statusOf, countRows, countChanges, MOVEMENT_LABELS, ADJUST_REASONS,
 } from '../utils/stock.js'
 
 const Lbl = Field
@@ -45,7 +45,7 @@ const MovementTable = ({ rows, T }) => (
 )
 
 export default function Products({
-  products, setProducts, variants, setVariants, movements, setMovements, stockReady,
+  products, setProducts, variants, setVariants, movements, setMovements, stockReady, phase2Ready,
   userId, T, L, cur, isDemo, demoApi, onDemoLimit,
 }) {
   // ── Product add / edit ─────────────────────────────────────────────────────
@@ -67,6 +67,11 @@ export default function Products({
   // ── Adjust stock ───────────────────────────────────────────────────────────
   const [adjust, setAdjust] = useState(null)                   // null = closed
   const af = (k, v) => setAdjust(a => ({ ...a, [k]: v }))
+
+  // ── Stock count (shelf count compared with the system) ─────────────────────
+  const [counting, setCounting] = useState(false)
+  const [counts,   setCounts]   = useState({})
+  const [countQ,   setCountQ]   = useState('')
 
   // ── History filter ─────────────────────────────────────────────────────────
   const [histPid,   setHistPid]   = useState('')
@@ -285,13 +290,111 @@ export default function Products({
   const histRows  = (movements || []).filter(m => !histPid || m.productId === histPid)
   const needsSetup = !isDemo && !stockReady
 
+  // ── Start a stock count ─────────────────────────────────────────────────────
+  const startCount = () => {
+    if (!isDemo && !phase2Ready) return toast.warn('Run supabase-stock-phase2.sql in Supabase first (it adds stock counts and returns).')
+    if (!isDemo && !isOnline()) return toast.error('Go online to count stock.')
+    if (!products.length) return toast.info('Add a product first.')
+    setCounts({}); setCountQ(''); setCounting(true)
+  }
+
+  // ═══ STOCK COUNT SCREEN ═════════════════════════════════════════════════════
+  if (counting) {
+    const allRows = countRows(products, variants)
+    const q       = countQ.trim().toLowerCase()
+    const shown   = q ? allRows.filter(r => `${r.productName} ${r.name}`.toLowerCase().includes(q)) : allRows
+    const { changes, summary } = countChanges(allRows, counts)
+    const counted = Object.values(counts).filter(v => v !== '' && v != null).length
+
+    const applyCount = async () => {
+      if (summary.invalid) return toast.error('Some numbers are not valid — use whole numbers, 0 or more.')
+      if (!changes.length) return toast.info('Nothing to change — your counts match the system.')
+      const ok = await toast.confirm(
+        `Apply ${summary.lines} change${summary.lines !== 1 ? 's' : ''}? Stock goes up by ${summary.up} and down by ${summary.down} units. ` +
+        'This is saved in the stock history.')
+      if (!ok) return
+      setSaving(true)
+      try {
+        const res = await applyStockChanges(changes, stockCtx())
+        if (res.skipped.length) toast.warn(`${res.skipped.length} line(s) could not be applied (type no longer exists).`)
+        toast.success(`Stock count applied: ${res.movements.length} line${res.movements.length !== 1 ? 's' : ''} updated.`)
+        setCounting(false); setCounts({})
+      } catch (e) { toast.error('Count failed: ' + e.message) }
+      setSaving(false)
+    }
+
+    const ApplyBar = (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap',
+        background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: '12px 16px', marginBottom: 14 }}>
+        <div style={{ fontSize: 13, color: T.textSecondary, lineHeight: 1.5 }}>
+          <strong style={{ color: T.textPrimary }}>{counted}</strong> counted ·{' '}
+          <strong style={{ color: changes.length ? AMB : GRN }}>{summary.lines}</strong> differ
+          {summary.lines > 0 && <> (<span style={{ color: GRN }}>+{summary.up}</span> / <span style={{ color: RED }}>−{summary.down}</span> units)</>}
+          {summary.invalid > 0 && <span style={{ color: RED }}> · {summary.invalid} invalid</span>}
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <Btn outline color={T.textSecondary} small onClick={() => setCounting(false)}>Cancel</Btn>
+          <Btn small onClick={applyCount} disabled={saving || !counted}>{saving ? 'Saving…' : 'Apply count'}</Btn>
+        </div>
+      </div>
+    )
+
+    return (
+      <div className="fade-in">
+        <h1 className="dm" style={{ fontSize: 24, fontWeight: 700, color: T.textPrimary, marginBottom: 6 }}>Count stock</h1>
+        <p style={{ fontSize: 12, color: T.textMuted, lineHeight: 1.6, marginBottom: 14 }}>
+          Count what is really on your shelves and type it next to each item. Leave an item empty to skip it.
+          Only items that differ are changed, and each change is saved in the stock history as a stock count.
+        </p>
+        {ApplyBar}
+        <input placeholder="Search item…" value={countQ} onChange={e => setCountQ(e.target.value)} style={{ marginBottom: 12, maxWidth: 320 }} />
+
+        <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, overflow: 'hidden', marginBottom: 14 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 56px 84px 52px', gap: 8, padding: '10px 14px',
+            background: T.surfaceHigh, fontSize: 10, fontWeight: 700, color: T.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+            <span>Item</span><span style={{ textAlign: 'right' }}>System</span><span style={{ textAlign: 'center' }}>Counted</span><span style={{ textAlign: 'right' }}>Diff</span>
+          </div>
+          {shown.length === 0 && <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: T.textMuted }}>No items match.</div>}
+          {shown.map(r => {
+            const raw = counts[r.key] ?? ''
+            const n   = Number(raw)
+            const bad = raw !== '' && (!Number.isInteger(n) || n < 0)
+            const diff = raw !== '' && !bad ? n - r.stock : null
+            return (
+              <div key={r.key} style={{ display: 'grid', gridTemplateColumns: '1fr 56px 84px 52px', gap: 8, alignItems: 'center',
+                padding: '9px 14px', borderTop: `1px solid ${T.border}` }}>
+                <div style={{ minWidth: 0, fontSize: 13, color: T.textPrimary }}>
+                  {r.name
+                    ? <><span style={{ color: T.textMuted }}>{r.productName} · </span><strong>{r.name}</strong></>
+                    : <strong>{r.productName}</strong>}
+                </div>
+                <span className="mono" style={{ textAlign: 'right', color: T.textSecondary }}>{r.stock}</span>
+                <input type="number" inputMode="numeric" min="0" value={raw}
+                  onChange={e => setCounts(cs => ({ ...cs, [r.key]: e.target.value }))}
+                  style={{ padding: '7px 8px', textAlign: 'center', fontWeight: 700, borderColor: bad ? RED : diff ? AMB : undefined }} />
+                <span className="mono" style={{ textAlign: 'right', fontWeight: 700,
+                  color: diff == null ? T.textMuted : diff === 0 ? GRN : diff > 0 ? GRN : RED }}>
+                  {diff == null ? '—' : diff === 0 ? '✓' : (diff > 0 ? '+' : '−') + Math.abs(diff)}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+        {ApplyBar}
+      </div>
+    )
+  }
+
   return (
     <div className="fade-in">
 
       {/* ── Header ── */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, flexWrap: 'wrap', gap: 10 }}>
         <h1 className="dm" style={{ fontSize: 24, fontWeight: 700, color: T.textPrimary }}>{L.products}</h1>
-        <Btn onClick={openAdd}>{L.addProduct}</Btn>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Btn outline color={GRN} onClick={startCount}>📋 Count stock</Btn>
+          <Btn onClick={openAdd}>{L.addProduct}</Btn>
+        </div>
       </div>
 
       {/* ── One-time setup notice ── */}

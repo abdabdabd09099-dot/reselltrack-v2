@@ -273,3 +273,63 @@ export const exportSalesLog = ({ sales, currencySymbol = '₱', period = 'all' }
   XLSX.utils.book_append_sheet(wb, ws, 'Sales Log')
   XLSX.writeFile(wb, `ResellTrack_SalesLog_${period}_${date}.xlsx`)
 }
+
+// ── Profit & Loss for a period ────────────────────────────────────────────────
+// pnl      = profitAndLoss(...)        rows = profitBreakdown(...).rows
+// purchases = purchaseSummary(...)     (restocks in the period, by supplier)
+// Values are written as plain numbers so any spreadsheet app shows them correctly.
+export const exportProfitLoss = ({ range, pnl, rows = [], purchases = { rows: [], bySupplier: [] }, symbol = '', bizName = 'ResellTrack' }) => {
+  const wb  = XLSX.utils.book_new()
+  const num = n => Math.round((Number(n) || 0) * 100) / 100
+
+  // Sheet 1 — the statement
+  const summary = [
+    [`${bizName} — Profit & Loss`],
+    [`Period: ${range[0]} to ${range[1]}`],
+    [`Amounts in ${symbol || 'your currency'}`],
+    [],
+    ['Sales value (items sold at their price)', num(pnl.salesValue)],
+    ['Less: refunds given to customers',        -num(pnl.refunds)],
+    ['Net sales',                               num(pnl.netSales)],
+    ['Less: cost of goods sold',                -num(pnl.cogs)],
+    ['Gross profit',                            num(pnl.gross)],
+    ['Gross margin %',                          Math.round(pnl.grossMargin * 10) / 10],
+    ['Less: running expenses',                  -num(pnl.opex)],
+    ['NET PROFIT',                              num(pnl.net)],
+    [],
+    ['Not counted above — restocking purchases', num(pnl.restockSpend)],
+    ['Their cost is included in "cost of goods sold" when the goods are sold, so counting them here too would count the same money twice.'],
+  ]
+  if (pnl.estimated > 0) {
+    summary.push([`Note: ${pnl.estimated} sold item(s) were recorded before costs were saved; today's buy price was used for them.`])
+  }
+  const s1 = XLSX.utils.aoa_to_sheet(summary)
+  s1['!cols'] = [{ wch: 58 }, { wch: 18 }]
+  XLSX.utils.book_append_sheet(wb, s1, 'Profit & Loss')
+
+  // Sheet 2 — by product / type
+  const byProd = [['Product / type', 'Units', 'Sales', 'Cost', 'Profit', 'Margin %']]
+  rows.forEach(r => byProd.push([r.label, r.units, num(r.revenue), num(r.cost), num(r.profit), Math.round(r.margin)]))
+  const s2 = XLSX.utils.aoa_to_sheet(byProd)
+  s2['!cols'] = [{ wch: 36 }, { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 10 }]
+  XLSX.utils.book_append_sheet(wb, s2, 'By product')
+
+  // Sheet 3 — running expenses
+  const exp = [['Expense category', 'Amount']]
+  pnl.expenseRows.forEach(e => exp.push([e.category, num(e.amount)]))
+  exp.push(['Total running expenses', num(pnl.opex)])
+  const s3 = XLSX.utils.aoa_to_sheet(exp)
+  s3['!cols'] = [{ wch: 30 }, { wch: 16 }]
+  XLSX.utils.book_append_sheet(wb, s3, 'Expenses')
+
+  // Sheet 4 — purchases by supplier
+  const pur = [['Supplier', 'Restocks', 'Units', 'Total cost']]
+  purchases.bySupplier.forEach(s => pur.push([s.supplier, s.count, s.units, num(s.total)]))
+  const s4 = XLSX.utils.aoa_to_sheet(pur)
+  s4['!cols'] = [{ wch: 30 }, { wch: 10 }, { wch: 10 }, { wch: 16 }]
+  XLSX.utils.book_append_sheet(wb, s4, 'Purchases')
+
+  const filename = `${bizName.replace(/\s+/g, '_')}_ProfitLoss_${range[0]}_to_${range[1]}.xlsx`
+  XLSX.writeFile(wb, filename)
+  return filename
+}
