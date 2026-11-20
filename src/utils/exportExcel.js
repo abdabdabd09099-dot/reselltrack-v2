@@ -4,7 +4,10 @@
 // and a Summary sheet.
 // Auto-triggers file download and saves to device.
 // ─────────────────────────────────────────────────────────────────────────────
-import * as XLSX from 'xlsx'
+// The spreadsheet library is large (about 420 KB). It is loaded only when someone
+// actually exports, so it does not slow down the first visit to the site.
+let XLSX
+const loadXLSX = async () => { if (!XLSX) XLSX = await import('xlsx'); return XLSX }
 
 // ── Format helpers ────────────────────────────────────────────────────────────
 const fmtDate  = (iso) => {
@@ -243,7 +246,8 @@ const buildSummarySheet = (data, currencySymbol) => {
 }
 
 // ── Main export function ──────────────────────────────────────────────────────
-export const exportToExcel = ({ sales = [], products = [], expenses = [], lending = [], borrowing = [], settings = {}, currencySymbol = '₱' }) => {
+export const exportToExcel = async ({ sales = [], products = [], expenses = [], lending = [], borrowing = [], settings = {}, currencySymbol = '₱' }) => {
+  await loadXLSX()
   const wb = XLSX.utils.book_new()
 
   // Sheet order
@@ -266,7 +270,8 @@ export const exportToExcel = ({ sales = [], products = [], expenses = [], lendin
 }
 
 // ── Export single sheet ───────────────────────────────────────────────────────
-export const exportSalesLog = ({ sales, currencySymbol = '₱', period = 'all' }) => {
+export const exportSalesLog = async ({ sales, currencySymbol = '₱', period = 'all' }) => {
+  await loadXLSX()
   const wb       = XLSX.utils.book_new()
   const ws       = buildSalesSheet(sales, currencySymbol)
   const date     = new Date().toISOString().slice(0, 10)
@@ -278,7 +283,8 @@ export const exportSalesLog = ({ sales, currencySymbol = '₱', period = 'all' }
 // pnl      = profitAndLoss(...)        rows = profitBreakdown(...).rows
 // purchases = purchaseSummary(...)     (restocks in the period, by supplier)
 // Values are written as plain numbers so any spreadsheet app shows them correctly.
-export const exportProfitLoss = ({ range, pnl, rows = [], purchases = { rows: [], bySupplier: [] }, symbol = '', bizName = 'ResellTrack' }) => {
+export const exportProfitLoss = async ({ range, pnl, rows = [], purchases = { rows: [], bySupplier: [] }, symbol = '', bizName = 'ResellTrack' }) => {
+  await loadXLSX()
   const wb  = XLSX.utils.book_new()
   const num = n => Math.round((Number(n) || 0) * 100) / 100
 

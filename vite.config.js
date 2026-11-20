@@ -181,10 +181,17 @@ export default defineConfig({
     rollupOptions: {
       output: {
         // Split chunks for better caching
-        manualChunks: {
-          'react-vendor':    ['react', 'react-dom'],
-          'supabase-vendor': ['@supabase/supabase-js'],
-          'charts-vendor':   ['recharts'],
+        // Function form: React itself must stay OUT of the charts chunk, otherwise the
+        // whole app waits for the 545 KB charts library on first load.
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          const m = id.match(/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/)
+          const name = m ? m[1] : ''
+          if (['react', 'react-dom', 'scheduler'].includes(name)) return 'react-vendor'
+          if (name.startsWith('@supabase/')) return 'supabase-vendor'
+          if (['recharts', 'recharts-scale', 'victory-vendor', 'react-smooth', 'react-transition-group',
+               'fast-equals', 'tiny-invariant', 'eventemitter3', 'decimal.js-light', 'lodash'].includes(name) ||
+              name.startsWith('d3-') || name === 'internmap') return 'charts-vendor'
         },
       },
     },

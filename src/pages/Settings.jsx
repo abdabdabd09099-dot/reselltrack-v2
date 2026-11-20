@@ -128,12 +128,12 @@ export default function Settings({
 
   const handleExportExcel = async () => {
     setExporting(true); setExportMsg('')
-    try { const fn = exportToExcel({ sales, products, expenses, lending, borrowing, settings: draft, currencySymbol: currObj.symbol }); setExportMsg('✅ Saved: ' + fn) }
+    try { const fn = await exportToExcel({ sales, products, expenses, lending, borrowing, settings: draft, currencySymbol: currObj.symbol }); setExportMsg('✅ Saved: ' + fn) }
     catch (e) { setExportMsg('❌ ' + e.message) }
     setExporting(false); setTimeout(() => setExportMsg(''), 6000)
   }
-  const handleExportSales = () => {
-    try { exportSalesLog({ sales, currencySymbol: currObj.symbol, period: 'all' }); setExportMsg('✅ Sales log exported!') }
+  const handleExportSales = async () => {
+    try { await exportSalesLog({ sales, currencySymbol: currObj.symbol, period: 'all' }); setExportMsg('✅ Sales log exported!') }
     catch (e) { setExportMsg('❌ ' + e.message) }
     setTimeout(() => setExportMsg(''), 5000)
   }

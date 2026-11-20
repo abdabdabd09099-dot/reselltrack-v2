@@ -94,9 +94,9 @@ export default function Reports({ sales, expenses, lending, borrowing, products,
   const purchases = useMemo(() => purchaseSummary(filtMoves), [filtMoves])
   const inv       = useMemo(() => inventoryInsights(products, variants, sales), [products, variants, sales])
 
-  const exportPnl = () => {
+  const exportPnl = async () => {
     try {
-      const fn = exportProfitLoss({ range, pnl, rows: bd.rows, purchases, symbol: cur(0).replace(/[\d.,\s-]/g, ''), bizName: 'ResellTrack' })
+      const fn = await exportProfitLoss({ range, pnl, rows: bd.rows, purchases, symbol: cur(0).replace(/[\d.,\s-]/g, ''), bizName: 'ResellTrack' })
       toast.success('Saved: ' + fn)
     } catch (e) { toast.error('Export failed: ' + e.message) }
   }

@@ -2,7 +2,7 @@
 // App root — handles landing, demo mode, auth, data, routing, navigation.
 // Flow: Landing → Demo (optional) → Auth → Full App
 // ─────────────────────────────────────────────────────────────────────────────
-import { useState, useEffect } from 'react'
+import { useState, useEffect, lazy, Suspense } from 'react'
 import { sb, signOut, apiProducts, apiSales, apiExpenses, apiLending, apiBorrowing, apiStock, apiReturns, runMigrations } from './utils/supabase.js'
 import SyncBadge from './components/SyncBadge.jsx'
 import { CURRENCIES, THEMES, LANGS, DEFAULT_SETTINGS } from './data/constants.js'
@@ -13,13 +13,21 @@ import { useDemo, DEMO_LIMIT } from './hooks/useDemo.js'
 // ── Pages ─────────────────────────────────────────────────────────────────────
 import Landing       from './pages/Landing.jsx'
 import FreeCalculator from './pages/FreeCalculator.jsx'
+
+// These two pages bring the charts library (about 545 KB). Loading them only when
+// opened keeps the public landing page and calculator fast — search engines and
+// phones on slow data both reward that.
+const Dashboard = lazy(() => import('./pages/Dashboard.jsx'))
+const Reports   = lazy(() => import('./pages/Reports.jsx'))
+
+// The public pages have their own addresses (/ and /calculator)
+const pathOf = () => (typeof window === 'undefined' ? '/' : (window.location.pathname.replace(/\/+$/, '') || '/'))
+const viewFromPath = () => (pathOf() === '/calculator' ? 'calc' : 'landing')
 import AuthScreen    from './pages/AuthScreen.jsx'
-import Dashboard     from './pages/Dashboard.jsx'
 import Products      from './pages/Products.jsx'
 import Sales         from './pages/Sales.jsx'
 import Expenses      from './pages/Expenses.jsx'
 import LendBorrow    from './pages/LendBorrow.jsx'
-import Reports       from './pages/Reports.jsx'
 import Settings        from './pages/Settings.jsx'
 import PriceCalculator from './pages/PriceCalculator.jsx'
 
@@ -52,7 +60,7 @@ const BNAV_ITEMS = L => [
 // ─────────────────────────────────────────────────────────────────────────────
 export default function App() {
   // ── View state: 'landing' | 'auth' | 'app' ────────────────────────────────
-  const [view,      setView]      = useState('landing')
+  const [view,      setView]      = useState(viewFromPath)
   const [user,      setUser]      = useState(null)
   const [authReady, setAuthReady] = useState(false)
   const [loading,   setLoading]   = useState(false)
@@ -101,6 +109,23 @@ export default function App() {
       if (u) { setIsDemo(false); setView('app') }
     })
     return () => subscription.unsubscribe()
+  }, [])
+
+  // ── Address bar follows the two public pages; Back / Forward work ──────────
+  useEffect(() => {
+    const path = pathOf()
+    if (path !== '/' && path !== '/calculator') return     // any other link is left alone
+    const want = view === 'calc' ? '/calculator' : '/'
+    if (path !== want) window.history.pushState({}, '', want + window.location.search + window.location.hash)
+  }, [view])
+  useEffect(() => {
+    const onPop = () => {
+      const onCalc = pathOf() === '/calculator'
+      // Only switch between the public screens — never pull a signed-in user out of the app
+      setView(v => onCalc ? (v === 'landing' || v === 'auth' ? 'calc' : v) : (v === 'calc' ? 'landing' : v))
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
   }, [])
 
   // ── Load everything from the database (one place, used 3 ways) ─────────────
@@ -326,6 +351,7 @@ export default function App() {
             )}
 
             {/* ── Page routing ── */}
+            <Suspense fallback={<div style={{ padding: 48, textAlign: 'center', color: T.textMuted, fontSize: 13 }}>Loading…</div>}>
             {page === 'dashboard' && <Dashboard products={P} variants={variants} sales={S} expenses={E} lending={LD} borrowing={B} {...shared} />}
             {page === 'products'  && <Products  products={P} setProducts={setP} variants={variants} setVariants={setVariants} movements={movements} setMovements={setMovements} stockReady={isDemo ? true : stockReady} phase2Ready={isDemo ? true : returnsReady} userId={userId} isDemo={isDemo} demoApi={demoApi} onDemoLimit={() => setDemoLimitHit(true)} {...shared} />}
             {page === 'sales'     && <Sales     products={P} setProducts={setP} variants={variants} setVariants={setVariants} movements={movements} setMovements={setMovements} stockReady={isDemo ? true : stockReady} returns={returns} setReturns={setReturns} returnsReady={isDemo ? true : returnsReady} sales={S} setSales={setS} lending={LD} setLending={setLD} userId={userId} isDemo={isDemo} demoApi={demoApi} onDemoLimit={() => setDemoLimitHit(true)} {...shared} />}
@@ -334,6 +360,7 @@ export default function App() {
             {page === 'reports'   && <Reports   sales={S} expenses={E} lending={LD} borrowing={B} products={P} variants={variants} returns={returns} movements={movements} {...shared} />}
             {page === 'calculator' && <PriceCalculator T={T} cur={cur} products={P} />}
             {page === 'settings'  && <Settings  settings={settings} setSettings={setSettings} user={user} onSignOut={handleSignOut} products={P} sales={S} expenses={E} lending={LD} borrowing={B} {...shared} />}
+            </Suspense>
           </div>
         </div>
 
