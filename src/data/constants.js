@@ -40,6 +40,13 @@ export const DEFAULT_SETTINGS = {
   language: 'en',
 }
 
+// ── Translation helper ───────────────────────────────────────────────────────
+// L.tr('English text', { name }) → text in the chosen language.
+// English is the key; a missing translation simply shows the English text.
+// Placeholders look like {name}.
+import AM_STOCK from './amharic-stock.json'
+const fmt = (s, v) => (v ? s.replace(/\{(\w+)\}/g, (m, k) => (v[k] ?? m)) : s)
+
 export const LANGS = {
   en: {
     code:'en', name:'English', flag:'🇬🇧',
@@ -86,6 +93,7 @@ export const LANGS = {
     salesRecords:'Sales', expenseRecords:'Expenses', lendingEntries:'Lending',
     borrowingEntries:'Borrowing', allTimeRevenue:'All Revenue', allTimeExpenses:'All Expenses',
     allTimeProfit:'All Profit', noRecords:'No records yet.',
+    tr: (s, v) => fmt(s, v),
     // Fix 3 — missing keys added
     recordCash:'Record Cash',
     recordCashTitle:'Record Daily Cash',
@@ -166,5 +174,6 @@ export const LANGS = {
     lendingSummary: 'የብድር ማጠቃለያ',
     tip:            'ጠቃሚ ምክር',
     youStillOwe:    'አሁንም የምትጠየቀው',
+    tr: (s, v) => fmt(AM_STOCK[s] ?? s, v),
   },
 }

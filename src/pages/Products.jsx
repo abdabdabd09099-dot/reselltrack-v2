@@ -24,10 +24,29 @@ const isOnline = () => typeof navigator === 'undefined' || navigator.onLine
 
 const MOVE_COLOR = { sale: BLU, sale_edit: BLU, sale_delete: PUR, restock: GRN, adjustment: AMB, initial: GRN }
 
+// Reasons are stored in English. Known ones and the common "Sale to NAME …" forms are
+// shown in the chosen language; anything else (a typed note) is shown as written.
+const REASON_PATTERNS = [
+  [/^Sale to (.+) edited$/,  'Sale to {name} edited'],
+  [/^Sale to (.+) deleted$/, 'Sale to {name} deleted'],
+  [/^Sale to (.+)$/,         'Sale to {name}'],
+  [/^Return from (.+)$/,     'Return from {name}'],
+  [/^Restocking: (.+)$/,     'Restocking: {name}'],
+]
+const trReason = (L, r) => {
+  if (!r) return r
+  for (const [re, key] of REASON_PATTERNS) {
+    const m = r.match(re)
+    if (m) return L.tr(key, { name: m[1] })
+  }
+  const i = r.indexOf(' – ')                     // "Damaged – water damage"
+  return i > 0 ? `${L.tr(r.slice(0, i))} – ${r.slice(i + 3)}` : L.tr(r)
+}
+
 // ── Stock history table (used on the page and inside the Stock screen) ────────
-const MovementTable = ({ rows, T }) => (
-  <Tbl T={T} empty="No stock movements yet."
-    cols={['When', 'Item', 'Change', 'Balance', 'Reason']}
+const MovementTable = ({ rows, T, L }) => (
+  <Tbl T={T} empty={L.tr('No stock movements yet.')}
+    cols={[L.tr('When'), L.tr('Item'), L.tr('Change'), L.tr('Balance'), L.tr('Reason')]}
     rows={rows.map(m => [
       <span style={{ fontSize: 11, color: T.textSecondary, whiteSpace: 'nowrap' }}>{fmtDT(m.createdAt)}</span>,
       <div>
@@ -37,8 +56,8 @@ const MovementTable = ({ rows, T }) => (
       <span className="mono" style={{ fontWeight: 700, color: m.qty >= 0 ? GRN : RED }}>{m.qty >= 0 ? '+' : ''}{m.qty}</span>,
       <span className="mono" style={{ color: T.textSecondary }}>{m.balanceAfter ?? '—'}</span>,
       <div>
-        <Badge color={MOVE_COLOR[m.type] || BLU}>{MOVEMENT_LABELS[m.type] || m.type}</Badge>
-        {m.reason && <div style={{ fontSize: 10, color: T.textMuted, marginTop: 2 }}>{m.reason}</div>}
+        <Badge color={MOVE_COLOR[m.type] || BLU}>{L.tr(MOVEMENT_LABELS[m.type] || m.type)}</Badge>
+        {m.reason && <div style={{ fontSize: 10, color: T.textMuted, marginTop: 2 }}>{trReason(L, m.reason)}</div>}
       </div>,
     ])}
   />
@@ -98,8 +117,8 @@ export default function Products({
 
   // ── Save product (create or update) ────────────────────────────────────────
   const saveProd = async () => {
-    if (!form.name || !form.sellPrice) return toast.error('Product name and sell price are required.')
-    if (!isDemo && !isOnline()) return toast.error('Go online to add or edit products.')
+    if (!form.name || !form.sellPrice) return toast.error(L.tr('Product name and sell price are required.'))
+    if (!isDemo && !isOnline()) return toast.error(L.tr('Go online to add or edit products.'))
     setSaving(true)
     try {
       const payload = {
@@ -111,7 +130,7 @@ export default function Products({
         // Stock is deliberately NOT part of an edit — use Stock → Adjust
         isDemo ? demoApi.products.update(editId, payload) : await apiProducts.update(editId, payload)
         setProducts(ps => ps.map(p => p.id === editId ? { ...p, ...payload } : p))
-        toast.success('Product updated.')
+        toast.success(L.tr('Product updated.'))
       } else {
         const opening = Math.max(0, Math.trunc(+form.stock || 0))
         const sku     = 'RSL-' + String(products.length + 1).padStart(4, '0')
@@ -125,22 +144,22 @@ export default function Products({
             type: 'initial', qty: opening, balanceAfter: opening, unitCost: payload.buyPrice, reason: 'Opening stock',
           }], stockCtx())
         }
-        toast.success('Product added.')
+        toast.success(L.tr('Product added.'))
       }
       setShow(false)
-    } catch (e) { toast.error('Save failed: ' + e.message) }
+    } catch (e) { toast.error(L.tr('Save failed: {msg}', { msg: e.message })) }
     setSaving(false)
   }
 
   // ── Delete product ─────────────────────────────────────────────────────────
   const delProd = async id => {
-    const ok = await toast.confirm('Delete this product and all its types?')
+    const ok = await toast.confirm(L.tr('Delete this product and all its types?'))
     if (!ok) return
     try {
       isDemo ? demoApi.products.delete(id) : await apiProducts.delete(id)
       setProducts(ps => ps.filter(p => p.id !== id))
       setVariants(vs => vs.filter(v => v.productId !== id))
-    } catch (e) { toast.error('Delete failed: ' + e.message) }
+    } catch (e) { toast.error(L.tr('Delete failed: {msg}', { msg: e.message })) }
   }
 
   // ── Types: add / edit ──────────────────────────────────────────────────────
@@ -148,13 +167,13 @@ export default function Products({
     const product = stockPrd
     if (!product || !typeForm) return
     const name = typeForm.name.trim()
-    if (!name) return toast.error('Type name is required (for example "Red" or "42").')
+    if (!name) return toast.error(L.tr('Type name is required (for example "Red" or "42").'))
     const siblings = variantsOf(variants, product.id)
     if (siblings.some(v => v.name.toLowerCase() === name.toLowerCase() && v.id !== typeForm.id)) {
-      return toast.error(`"${name}" already exists for this product.`)
+      return toast.error(L.tr('"{name}" already exists for this product.', { name }))
     }
-    if (!isDemo && !isOnline()) return toast.error('Go online to change types.')
-    if (!isDemo && !stockReady) return toast.error('Run the one-time database setup first (see the notice on this page).')
+    if (!isDemo && !isOnline()) return toast.error(L.tr('Go online to change types.'))
+    if (!isDemo && !stockReady) return toast.error(L.tr('Run the one-time database setup first (see the notice on this page).'))
 
     setSaving(true)
     try {
@@ -168,7 +187,7 @@ export default function Products({
         // Edit name / prices / reorder level — stock changes only through Adjust
         if (!isDemo) await apiStock.updateVariant(typeForm.id, fields)
         setVariants(vs => vs.map(v => v.id === typeForm.id ? { ...v, ...fields } : v))
-        toast.success('Type updated.')
+        toast.success(L.tr('Type updated.'))
       } else {
         const opening = Math.max(0, Math.trunc(+typeForm.stock || 0))
         const data    = { productId: product.id, ...fields, stock: opening }
@@ -193,10 +212,10 @@ export default function Products({
             unitCost: pricesFor(product, created).buy, reason: 'Opening stock' })
         }
         await recordMovements(rows, stockCtx())
-        toast.success(`Type "${name}" added.`)
+        toast.success(L.tr('Type "{name}" added.', { name }))
       }
       setTypeForm(null)
-    } catch (e) { toast.error('Save failed: ' + e.message) }
+    } catch (e) { toast.error(L.tr('Save failed: {msg}', { msg: e.message })) }
     setSaving(false)
   }
 
@@ -204,8 +223,10 @@ export default function Products({
   const removeType = async v => {
     const product = products.find(p => p.id === v.productId)
     if (!product) return
-    if (!isDemo && !isOnline()) return toast.error('Go online to change types.')
-    const ok = await toast.confirm(`Remove type "${v.name}"${v.stock > 0 ? ` and its ${v.stock} units` : ''}?`)
+    if (!isDemo && !isOnline()) return toast.error(L.tr('Go online to change types.'))
+    const ok = await toast.confirm(v.stock > 0
+      ? L.tr('Remove type "{name}" and its {n} units?', { name: v.name, n: v.stock })
+      : L.tr('Remove type "{name}"?', { name: v.name }))
     if (!ok) return
     try {
       const remaining = variantsOf(variants, v.productId).filter(x => x.id !== v.id)
@@ -222,8 +243,8 @@ export default function Products({
           type: 'adjustment', qty: -v.stock, balanceAfter: 0, reason: 'Type removed',
         }], stockCtx())
       }
-      toast.success(`Type "${v.name}" removed.`)
-    } catch (e) { toast.error('Remove failed: ' + e.message) }
+      toast.success(L.tr('Type "{name}" removed.', { name: v.name }))
+    } catch (e) { toast.error(L.tr('Remove failed: {msg}', { msg: e.message })) }
   }
 
   // ── Adjust stock ───────────────────────────────────────────────────────────
@@ -248,8 +269,8 @@ export default function Products({
   const saveAdjust = async () => {
     if (!adjust || !adjTarget?.product) return
     const qty = Math.trunc(+adjust.qty || 0)
-    if (qty <= 0) return toast.error('Enter how many units (1 or more).')
-    if (adjust.dir === 'remove' && qty > adjCurrent) return toast.error(`Only ${adjCurrent} units in stock.`)
+    if (qty <= 0) return toast.error(L.tr('Enter how many units (1 or more).'))
+    if (adjust.dir === 'remove' && qty > adjCurrent) return toast.error(L.tr('Only {n} units in stock.', { n: adjCurrent }))
     setSaving(true)
     try {
       const reason = adjust.note.trim() ? `${adjust.reason} – ${adjust.note.trim()}` : adjust.reason
@@ -257,12 +278,12 @@ export default function Products({
         productId: adjust.productId, variantId: adjust.variantId,
         delta: adjust.dir === 'add' ? qty : -qty, type: 'adjustment', reason,
       }], stockCtx())
-      if (res.skipped.length) toast.error('Could not adjust — this type no longer exists.')
+      if (res.skipped.length) toast.error(L.tr('Could not adjust — this type no longer exists.'))
       else {
-        toast.success(`${adjust.dir === 'add' ? '+' : '−'}${qty} units recorded.`)
+        toast.success(L.tr('{sign}{n} units recorded.', { sign: adjust.dir === 'add' ? '+' : '−', n: qty }))
         setAdjust(null)
       }
-    } catch (e) { toast.error('Adjust failed: ' + e.message) }
+    } catch (e) { toast.error(L.tr('Adjust failed: {msg}', { msg: e.message })) }
     setSaving(false)
   }
 
@@ -292,9 +313,9 @@ export default function Products({
 
   // ── Start a stock count ─────────────────────────────────────────────────────
   const startCount = () => {
-    if (!isDemo && !phase2Ready) return toast.warn('Run supabase-stock-phase2.sql in Supabase first (it adds stock counts and returns).')
-    if (!isDemo && !isOnline()) return toast.error('Go online to count stock.')
-    if (!products.length) return toast.info('Add a product first.')
+    if (!isDemo && !phase2Ready) return toast.warn(L.tr('Run supabase-stock-phase2.sql in Supabase first (it adds stock counts and returns).'))
+    if (!isDemo && !isOnline()) return toast.error(L.tr('Go online to count stock.'))
+    if (!products.length) return toast.info(L.tr('Add a product first.'))
     setCounts({}); setCountQ(''); setCounting(true)
   }
 
@@ -307,19 +328,19 @@ export default function Products({
     const counted = Object.values(counts).filter(v => v !== '' && v != null).length
 
     const applyCount = async () => {
-      if (summary.invalid) return toast.error('Some numbers are not valid — use whole numbers, 0 or more.')
-      if (!changes.length) return toast.info('Nothing to change — your counts match the system.')
-      const ok = await toast.confirm(
-        `Apply ${summary.lines} change${summary.lines !== 1 ? 's' : ''}? Stock goes up by ${summary.up} and down by ${summary.down} units. ` +
-        'This is saved in the stock history.')
+      if (summary.invalid) return toast.error(L.tr('Some numbers are not valid — use whole numbers, 0 or more.'))
+      if (!changes.length) return toast.info(L.tr('Nothing to change — your counts match the system.'))
+      const ok = await toast.confirm(L.tr(
+        'Apply {lines} change(s)? Stock goes up by {up} and down by {down} units. This is saved in the stock history.',
+        { lines: summary.lines, up: summary.up, down: summary.down }))
       if (!ok) return
       setSaving(true)
       try {
         const res = await applyStockChanges(changes, stockCtx())
-        if (res.skipped.length) toast.warn(`${res.skipped.length} line(s) could not be applied (type no longer exists).`)
-        toast.success(`Stock count applied: ${res.movements.length} line${res.movements.length !== 1 ? 's' : ''} updated.`)
+        if (res.skipped.length) toast.warn(L.tr('{n} line(s) could not be applied (type no longer exists).', { n: res.skipped.length }))
+        toast.success(L.tr('Stock count applied: {n} line(s) updated.', { n: res.movements.length }))
         setCounting(false); setCounts({})
-      } catch (e) { toast.error('Count failed: ' + e.message) }
+      } catch (e) { toast.error(L.tr('Count failed: {msg}', { msg: e.message })) }
       setSaving(false)
     }
 
@@ -327,13 +348,13 @@ export default function Products({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap',
         background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: '12px 16px', marginBottom: 14 }}>
         <div style={{ fontSize: 13, color: T.textSecondary, lineHeight: 1.5 }}>
-          <strong style={{ color: T.textPrimary }}>{counted}</strong> counted ·{' '}
-          <strong style={{ color: changes.length ? AMB : GRN }}>{summary.lines}</strong> differ
-          {summary.lines > 0 && <> (<span style={{ color: GRN }}>+{summary.up}</span> / <span style={{ color: RED }}>−{summary.down}</span> units)</>}
-          {summary.invalid > 0 && <span style={{ color: RED }}> · {summary.invalid} invalid</span>}
+          <strong style={{ color: T.textPrimary }}>{counted}</strong> {L.tr('counted')} ·{' '}
+          <strong style={{ color: changes.length ? AMB : GRN }}>{summary.lines}</strong> {L.tr('differ')}
+          {summary.lines > 0 && <> (<span style={{ color: GRN }}>+{summary.up}</span> / <span style={{ color: RED }}>−{summary.down}</span> {L.tr('units')})</>}
+          {summary.invalid > 0 && <span style={{ color: RED }}> · {summary.invalid} {L.tr('invalid')}</span>}
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <Btn outline color={T.textSecondary} small onClick={() => setCounting(false)}>Cancel</Btn>
+          <Btn outline color={T.textSecondary} small onClick={() => setCounting(false)}>{L.tr('Cancel')}</Btn>
           <Btn small onClick={applyCount} disabled={saving || !counted}>{saving ? 'Saving…' : 'Apply count'}</Btn>
         </div>
       </div>
@@ -341,20 +362,19 @@ export default function Products({
 
     return (
       <div className="fade-in">
-        <h1 className="dm" style={{ fontSize: 24, fontWeight: 700, color: T.textPrimary, marginBottom: 6 }}>Count stock</h1>
+        <h1 className="dm" style={{ fontSize: 24, fontWeight: 700, color: T.textPrimary, marginBottom: 6 }}>{L.tr('Count stock')}</h1>
         <p style={{ fontSize: 12, color: T.textMuted, lineHeight: 1.6, marginBottom: 14 }}>
-          Count what is really on your shelves and type it next to each item. Leave an item empty to skip it.
-          Only items that differ are changed, and each change is saved in the stock history as a stock count.
+          {L.tr('Count what is really on your shelves and type it next to each item. Leave an item empty to skip it. Only items that differ are changed, and each change is saved in the stock history as a stock count.')}
         </p>
         {ApplyBar}
-        <input placeholder="Search item…" value={countQ} onChange={e => setCountQ(e.target.value)} style={{ marginBottom: 12, maxWidth: 320 }} />
+        <input placeholder={L.tr('Search item…')} value={countQ} onChange={e => setCountQ(e.target.value)} style={{ marginBottom: 12, maxWidth: 320 }} />
 
         <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, overflow: 'hidden', marginBottom: 14 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 56px 84px 52px', gap: 8, padding: '10px 14px',
             background: T.surfaceHigh, fontSize: 10, fontWeight: 700, color: T.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-            <span>Item</span><span style={{ textAlign: 'right' }}>System</span><span style={{ textAlign: 'center' }}>Counted</span><span style={{ textAlign: 'right' }}>Diff</span>
+            <span>{L.tr('Item')}</span><span style={{ textAlign: 'right' }}>{L.tr('System')}</span><span style={{ textAlign: 'center' }}>{L.tr('Counted')}</span><span style={{ textAlign: 'right' }}>{L.tr('Diff')}</span>
           </div>
-          {shown.length === 0 && <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: T.textMuted }}>No items match.</div>}
+          {shown.length === 0 && <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: T.textMuted }}>{L.tr('No items match.')}</div>}
           {shown.map(r => {
             const raw = counts[r.key] ?? ''
             const n   = Number(raw)
@@ -392,7 +412,7 @@ export default function Products({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, flexWrap: 'wrap', gap: 10 }}>
         <h1 className="dm" style={{ fontSize: 24, fontWeight: 700, color: T.textPrimary }}>{L.products}</h1>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Btn outline color={GRN} onClick={startCount}>📋 Count stock</Btn>
+          <Btn outline color={GRN} onClick={startCount}>{L.tr('📋 Count stock')}</Btn>
           <Btn onClick={openAdd}>{L.addProduct}</Btn>
         </div>
       </div>
@@ -400,9 +420,8 @@ export default function Products({
       {/* ── One-time setup notice ── */}
       {needsSetup && (
         <div style={{ background: AMB + '14', border: `1px solid ${AMB}55`, borderRadius: 12, padding: '12px 16px', marginBottom: 16, fontSize: 12, color: T.textSecondary, lineHeight: 1.6 }}>
-          <strong style={{ color: AMB }}>⚙️ One-time setup needed</strong> for product types and stock history.
-          Open Supabase → SQL Editor, paste the file <code>supabase-stock-phase1.sql</code> and press Run, then reload the app.
-          Everything else keeps working until then.
+          <strong style={{ color: AMB }}>{L.tr('⚙️ One-time setup needed')}</strong>{' '}
+          {L.tr('Product types and stock history need a one-time setup. Open Supabase → SQL Editor, paste the file {file} and press Run, then reload the app. Everything else keeps working until then.', { file: 'supabase-stock-phase1.sql' })}
         </div>
       )}
 
@@ -451,7 +470,7 @@ export default function Products({
               <span className="mono" style={{ fontWeight: 600, color: T.textPrimary }}>{stockOf(p, variants)}</span>,
               <Badge color={stColor}>{stLabel}</Badge>,
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <Btn small outline color={GRN} onClick={() => { setStockPid(p.id); setTypeForm(null) }}>Stock</Btn>
+                <Btn small outline color={GRN} onClick={() => { setStockPid(p.id); setTypeForm(null) }}>{L.tr('Stock')}</Btn>
                 <Btn small outline color={BLU} onClick={() => openEdit(p)}>{L.edit}</Btn>
                 <Btn small outline color={RED} onClick={() => delProd(p.id)}>{L.delete}</Btn>
               </div>,
@@ -463,13 +482,13 @@ export default function Products({
       {/* ── Stock history ── */}
       <div style={{ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: 20 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
-          <span className="dm" style={{ fontWeight: 700, fontSize: 15, color: T.textPrimary }}>Stock history</span>
+          <span className="dm" style={{ fontWeight: 700, fontSize: 15, color: T.textPrimary }}>{L.tr('Stock history')}</span>
           <select value={histPid} onChange={e => { setHistPid(e.target.value); setHistLimit(15) }} style={{ maxWidth: 220, fontSize: 13 }}>
-            <option value="">All products</option>
+            <option value="">{L.tr('All products')}</option>
             {products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </div>
-        <MovementTable rows={histRows.slice(0, histLimit)} T={T} />
+        <MovementTable rows={histRows.slice(0, histLimit)} T={T} L={L} />
         {histRows.length > histLimit && (
           <div style={{ textAlign: 'center', marginTop: 12 }}>
             <Btn small outline color={T.textSecondary} onClick={() => setHistLimit(n => n + 20)}>
@@ -501,15 +520,15 @@ export default function Products({
             <Lbl label={editId ? 'Units in stock' : (L.stockQty || 'Opening stock')} T={T}>
               <input type="number" value={form.stock} onChange={e => sf('stock', e.target.value)} disabled={!!editId} />
             </Lbl>
-            <Lbl label="Reorder level" T={T}>
+            <Lbl label={L.tr('Reorder level')} T={T}>
               <input type="number" min="0" value={form.reorderLevel} onChange={e => sf('reorderLevel', e.target.value)} />
             </Lbl>
           </div>
           <div style={{ fontSize: 11, color: T.textMuted, marginTop: 10, lineHeight: 1.6 }}>
             {editId
-              ? 'To change stock, close this and tap Stock → Adjust, so the change is recorded in the history.'
-              : 'Selling sizes or colours? Save the product first, then tap Stock → Add type.'}
-            {' '}Reorder level: the "low stock" warning shows when units fall to this number.
+              ? L.tr('To change stock, close this and tap Stock → Adjust, so the change is recorded in the history.')
+              : L.tr('Selling sizes or colours? Save the product first, then tap Stock → Add type.')}
+            {' '}{L.tr('Reorder level: the "low stock" warning shows when units fall to this number.')}
           </div>
           <div style={{ display: 'flex', gap: 10, marginTop: 20, justifyContent: 'flex-end' }}>
             <Btn outline color={T.textSecondary} onClick={() => setShow(false)}>{L.cancel}</Btn>
@@ -522,7 +541,7 @@ export default function Products({
 
       {/* ── Stock screen: types + adjust + this product's history ── */}
       {stockPrd && (
-        <Modal title={`Stock — ${stockPrd.name}`} onClose={() => { setStockPid(null); setTypeForm(null); setAdjust(null) }} T={T}>
+        <Modal title={L.tr('Stock — {name}', { name: stockPrd.name })} onClose={() => { setStockPid(null); setTypeForm(null); setAdjust(null) }} T={T}>
           {(() => {
             const vs    = variantsOf(variants, stockPrd.id)
             const total = stockOf(stockPrd, variants)
@@ -531,11 +550,11 @@ export default function Products({
                 {/* Summary */}
                 <div style={{ display: 'flex', gap: 10, marginBottom: 14 }}>
                   <div style={{ flex: 1, background: T.bg, border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 12px' }}>
-                    <div style={{ fontSize: 10, color: T.textMuted, fontWeight: 700, textTransform: 'uppercase' }}>Total units</div>
+                    <div style={{ fontSize: 10, color: T.textMuted, fontWeight: 700, textTransform: 'uppercase' }}>{L.tr('Total units')}</div>
                     <div className="mono" style={{ fontSize: 22, fontWeight: 800, color: T.textPrimary }}>{total}</div>
                   </div>
                   <div style={{ flex: 1, background: T.bg, border: `1px solid ${T.border}`, borderRadius: 10, padding: '10px 12px' }}>
-                    <div style={{ fontSize: 10, color: T.textMuted, fontWeight: 700, textTransform: 'uppercase' }}>Types</div>
+                    <div style={{ fontSize: 10, color: T.textMuted, fontWeight: 700, textTransform: 'uppercase' }}>{L.tr('Types')}</div>
                     <div className="mono" style={{ fontSize: 22, fontWeight: 800, color: T.textPrimary }}>{vs.length || '—'}</div>
                   </div>
                 </div>
@@ -547,7 +566,7 @@ export default function Products({
                       <div style={{ fontSize: 13, fontWeight: 600, color: T.textPrimary }}>No types — {stockPrd.stock} units</div>
                       <div style={{ fontSize: 11, color: T.textMuted }}>Reorder level: {stockPrd.reorderLevel ?? 3}</div>
                     </div>
-                    <Btn small outline color={AMB} onClick={() => openAdjust(stockPrd, null)}>Adjust</Btn>
+                    <Btn small outline color={AMB} onClick={() => openAdjust(stockPrd, null)}>{L.tr('Adjust')}</Btn>
                   </div>
                 )}
 
@@ -569,9 +588,9 @@ export default function Products({
                         Buy {cur(pr.buy)}{v.buyPrice == null ? ' (product)' : ''} · Sell {cur(pr.sell)}{v.sellPrice == null ? ' (product)' : ''} · Reorder at {v.reorderLevel}
                       </div>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <Btn small outline color={AMB} onClick={() => openAdjust(stockPrd, v)}>Adjust</Btn>
-                        <Btn small outline color={BLU} onClick={() => setTypeForm({ id: v.id, name: v.name, stock: '', buyPrice: v.buyPrice ?? '', sellPrice: v.sellPrice ?? '', reorderLevel: String(v.reorderLevel) })}>Edit</Btn>
-                        <Btn small outline color={RED} onClick={() => removeType(v)}>Remove</Btn>
+                        <Btn small outline color={AMB} onClick={() => openAdjust(stockPrd, v)}>{L.tr('Adjust')}</Btn>
+                        <Btn small outline color={BLU} onClick={() => setTypeForm({ id: v.id, name: v.name, stock: '', buyPrice: v.buyPrice ?? '', sellPrice: v.sellPrice ?? '', reorderLevel: String(v.reorderLevel) })}>{L.tr('Edit')}</Btn>
+                        <Btn small outline color={RED} onClick={() => removeType(v)}>{L.tr('Remove')}</Btn>
                       </div>
                     </div>
                   )
@@ -585,26 +604,25 @@ export default function Products({
                     </div>
                     {!typeForm.id && vs.length === 0 && stockPrd.stock > 0 && (
                       <div style={{ fontSize: 11, color: AMB, marginBottom: 10, lineHeight: 1.6 }}>
-                        This product has {stockPrd.stock} units with no type. Once types exist, stock is counted per type —
-                        enter the units for each type you add.
+                        {L.tr('This product has {n} units with no type. Once types exist, stock is counted per type — enter the units for each type you add.', { n: stockPrd.stock })}
                       </div>
                     )}
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }} className="g2">
-                      <Lbl label="Type name *" col="1/-1" T={T}>
-                        <input value={typeForm.name} onChange={e => stf('name', e.target.value)} placeholder="e.g. Red, 42, Large" />
+                      <Lbl label={L.tr('Type name *')} col="1/-1" T={T}>
+                        <input value={typeForm.name} onChange={e => stf('name', e.target.value)} placeholder={L.tr('e.g. Red, 42, Large')} />
                       </Lbl>
                       {!typeForm.id && (
-                        <Lbl label="Units in stock" T={T}>
+                        <Lbl label={L.tr('Units in stock')} T={T}>
                           <input type="number" min="0" value={typeForm.stock} onChange={e => stf('stock', e.target.value)} />
                         </Lbl>
                       )}
-                      <Lbl label="Reorder level" T={T}>
+                      <Lbl label={L.tr('Reorder level')} T={T}>
                         <input type="number" min="0" value={typeForm.reorderLevel} onChange={e => stf('reorderLevel', e.target.value)} />
                       </Lbl>
-                      <Lbl label="Buy price (optional)" T={T}>
+                      <Lbl label={L.tr('Buy price (optional)')} T={T}>
                         <input type="number" min="0" value={typeForm.buyPrice} onChange={e => stf('buyPrice', e.target.value)} placeholder={String(stockPrd.buyPrice)} />
                       </Lbl>
-                      <Lbl label="Sell price (optional)" T={T}>
+                      <Lbl label={L.tr('Sell price (optional)')} T={T}>
                         <input type="number" min="0" value={typeForm.sellPrice} onChange={e => stf('sellPrice', e.target.value)} placeholder={String(stockPrd.sellPrice)} />
                       </Lbl>
                     </div>
@@ -621,13 +639,13 @@ export default function Products({
                     + Add type
                   </Btn>
                 )}
-                {needsSetup && <div style={{ fontSize: 11, color: AMB, marginTop: 6 }}>Types need the one-time database setup (notice on the Products page).</div>}
+                {needsSetup && <div style={{ fontSize: 11, color: AMB, marginTop: 6 }}>{L.tr('Types need the one-time database setup (notice on the Products page).')}</div>}
 
                 {/* This product's history */}
                 <div style={{ marginTop: 18, marginBottom: 6, fontSize: 12, fontWeight: 700, color: T.textSecondary, textTransform: 'uppercase', letterSpacing: 0.5 }}>
                   Recent movements
                 </div>
-                <MovementTable rows={(movements || []).filter(m => m.productId === stockPrd.id).slice(0, 8)} T={T} />
+                <MovementTable rows={(movements || []).filter(m => m.productId === stockPrd.id).slice(0, 8)} T={T} L={L} />
               </>
             )
           })()}
@@ -636,7 +654,7 @@ export default function Products({
 
       {/* ── Adjust stock modal (opens above the Stock screen) ── */}
       {adjust && adjTarget?.product && (
-        <Modal title="Adjust stock" onClose={() => setAdjust(null)} T={T}>
+        <Modal title={L.tr('Adjust stock')} onClose={() => setAdjust(null)} T={T}>
           <div style={{ background: T.bg, border: `1px solid ${T.border}`, borderRadius: 10, padding: '12px 14px', marginBottom: 14 }}>
             <div style={{ fontSize: 14, fontWeight: 700, color: T.textPrimary }}>
               {adjTarget.product.name}{adjTarget.variant ? ` · ${adjTarget.variant.name}` : ''}
@@ -646,9 +664,9 @@ export default function Products({
             </div>
           </div>
 
-          <Lbl label="Reason" T={T}>
+          <Lbl label={L.tr('Reason')} T={T}>
             <select value={adjust.reason} onChange={e => pickReason(e.target.value)}>
-              {ADJUST_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
+              {ADJUST_REASONS.map(r => <option key={r} value={r}>{L.tr(r)}</option>)}
             </select>
           </Lbl>
 
@@ -659,17 +677,17 @@ export default function Products({
                   border: `2px solid ${adjust.dir === d ? c : T.border}`,
                   background: adjust.dir === d ? c + '18' : 'transparent',
                   color: adjust.dir === d ? c : T.textSecondary }}>
-                {label}
+                {L.tr(label)}
               </button>
             ))}
           </div>
 
-          <Lbl label="How many units?" T={T}>
+          <Lbl label={L.tr('How many units?')} T={T}>
             <input type="number" min="1" value={adjust.qty} onChange={e => af('qty', e.target.value)} placeholder="0" />
           </Lbl>
           <div style={{ height: 12 }} />
-          <Lbl label="Note (optional)" T={T}>
-            <input value={adjust.note} onChange={e => af('note', e.target.value)} placeholder="e.g. water damage" />
+          <Lbl label={L.tr('Note (optional)')} T={T}>
+            <input value={adjust.note} onChange={e => af('note', e.target.value)} placeholder={L.tr('e.g. water damage')} />
           </Lbl>
 
           {+adjust.qty > 0 && (
