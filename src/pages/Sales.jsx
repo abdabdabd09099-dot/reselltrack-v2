@@ -144,14 +144,14 @@ export default function Sales({ products, setProducts, variants, setVariants, se
         const typed = hasTypes(variants, p.id)
         const heldAny = editSale ? (editSale.items || []).filter(oi => oi.productId === p.id).reduce((a, oi) => a + oi.qty, 0) : 0
         if (stockOf(p, variants) + heldAny <= 0) {
-          setItemWarn(`⛔ "${p.name}" is out of stock.`)
+          setItemWarn(L.tr('⛔ "{name}" is out of stock.', { name: p.name }))
           items[idx] = { ...items[idx], productId: '', productName: '' }
           return { ...f, items }
         }
         if (!typed) {
           const dup = f.items.some((x, i) => i !== idx && x.productId === val && !x.variantId && !(x.variant || ''))
           if (dup) {
-            setItemWarn(`⚠️ "${p.name}" already in list. Add a variant to use it again.`)
+            setItemWarn(L.tr('⚠️ "{name}" already in list. Add a variant to use it again.', { name: p.name }))
             items[idx] = { ...items[idx], productId: '', productName: '' }
             return { ...f, items }
           }
@@ -166,12 +166,12 @@ export default function Sales({ products, setProducts, variants, setVariants, se
         const v = variants.find(x => x.id === val)
         if (!p || !v) { items[idx] = { ...it, variantId: '', variant: '' }; return { ...f, items } }
         if (availableFor(p.id, v.id) <= 0) {
-          setItemWarn(`⛔ "${p.name} · ${v.name}" is out of stock.`)
+          setItemWarn(L.tr('⛔ "{name}" is out of stock.', { name: `${p.name} · ${v.name}` }))
           items[idx] = { ...it, variantId: '', variant: '' }
           return { ...f, items }
         }
         if (f.items.some((x, i) => i !== idx && x.productId === p.id && x.variantId === v.id)) {
-          setItemWarn(`⚠️ "${p.name} · ${v.name}" is already in the list.`)
+          setItemWarn(L.tr('⚠️ "{name}" is already in the list.', { name: `${p.name} · ${v.name}` }))
           items[idx] = { ...it, variantId: '', variant: '' }
           return { ...f, items }
         }
@@ -187,7 +187,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
         const needsType = it.productId && hasTypes(variants, it.productId) && !it.variantId
         if (it.productId && !needsType) {
           const cap = availableFor(it.productId, it.variantId || null)
-          if (val > cap) { setItemWarn(`⚠️ Only ${cap} available.`); items[idx] = { ...it, qty: cap } }
+          if (val > cap) { setItemWarn(L.tr('⚠️ Only {n} available.', { n: cap })); items[idx] = { ...it, qty: cap } }
         }
       }
       return { ...f, items }
@@ -216,7 +216,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
 
   // ── Delete sale ────────────────────────────────────────────────────────────
   const deleteSale = async s => {
-    const ok = await toast.confirm(`Delete sale to ${s.customerName}?\nStock will be restored. This cannot be undone.`)
+    const ok = await toast.confirm(L.tr('Delete sale to {name}?\nStock will be restored. This cannot be undone.', { name: s.customerName }))
     if (!ok) return
     try {
       if (!isDemo) {
@@ -233,29 +233,29 @@ export default function Sales({ products, setProducts, variants, setVariants, se
         })),
         stockCtx()
       )
-      if (res.skipped.length) toast.warn('Some units could not be returned to a type. Use Stock → Adjust on the product.')
+      if (res.skipped.length) toast.warn(L.tr('Some units could not be returned to a type. Use Stock → Adjust on the product.'))
       setSales(ss => ss.filter(x => x.id !== s.id))
       setLending(ls => ls.filter(l => l.saleId !== s.id))
       setReturns(rs => (rs || []).filter(r => r.saleId !== s.id))
-    } catch(e) { toast.error('Delete failed: ' + e.message) }
+    } catch(e) { toast.error(L.tr('Delete failed: {msg}', { msg: e.message })) }
   }
 
   // ── Save sale ──────────────────────────────────────────────────────────────
   const saveSale = async () => {
-    if (!form.customerName) return toast.error('Customer name is required.')
+    if (!form.customerName) return toast.error(L.tr('Customer name is required.'))
     const validItems = form.items.filter(i => i.productId)
-    if (!validItems.length) return toast.error('Add at least one product.')
+    if (!validItems.length) return toast.error(L.tr('Add at least one product.'))
     for (const item of validItems) {
       const p = products.find(x => x.id === item.productId)
       if (!p) continue
-      if (hasTypes(variants, p.id) && !item.variantId) return toast.error(`Choose a type for "${p.name}".`)
-      if (!(item.qty > 0)) return toast.error('Quantity must be at least 1.')
+      if (hasTypes(variants, p.id) && !item.variantId) return toast.error(L.tr('Choose a type for "{name}".', { name: p.name }))
+      if (!(item.qty > 0)) return toast.error(L.tr('Quantity must be at least 1.'))
       const avail = availableFor(item.productId, item.variantId || null)
       if (item.qty > avail) {
-        return toast.error(`⛔ Not enough stock for "${p.name}${item.variant ? ' · ' + item.variant : ''}". Available: ${avail}`)
+        return toast.error(L.tr('⛔ Not enough stock for "{name}". Available: {n}', { name: p.name + (item.variant ? ' · ' + item.variant : ''), n: avail }))
       }
     }
-    if (editSale && !isDemo && !isOnline()) return toast.error('Go online to edit a sale.')
+    if (editSale && !isDemo && !isOnline()) return toast.error(L.tr('Go online to edit a sale.'))
     setSaving(true)
     try {
       const dt     = form.date + 'T' + form.time + ':00'
@@ -293,9 +293,9 @@ export default function Sales({ products, setProducts, variants, setVariants, se
       const applyStock = async changes => {
         try {
           const res = await applyStockChanges(changes, stockCtx())
-          if (res.skipped.length) toast.warn('Some units could not be matched to a type. Use Stock → Adjust to correct them.')
+          if (res.skipped.length) toast.warn(L.tr('Some units could not be matched to a type. Use Stock → Adjust to correct them.'))
         } catch (e) {
-          toast.warn('Sale saved, but stock was not updated (' + e.message + '). Use Stock → Adjust.')
+          toast.warn(L.tr('Sale saved, but stock was not updated ({msg}). Use Stock → Adjust.', { msg: e.message }))
         }
       }
 
@@ -321,7 +321,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
           if (!created) { onDemoLimit?.(); setSaving(false); return }
         } else if (offline) {
           created = await saveOffline('sales', { ...sale, userId })
-          toast.info('📡 Offline — sale saved on this phone and will sync when reconnected.')
+          toast.info(L.tr('📡 Offline — sale saved on this phone and will sync when reconnected.'))
         } else {
           created = await apiSales.create(sale, userId)
         }
@@ -344,16 +344,16 @@ export default function Sales({ products, setProducts, variants, setVariants, se
         }
       }
       setShow(false); setForm(mkBlank()); setItemWarn('')
-    } catch(e) { toast.error('Save failed: ' + e.message) }
+    } catch(e) { toast.error(L.tr('Save failed: {msg}', { msg: e.message })) }
     setSaving(false)
   }
 
   // ── Return: open ───────────────────────────────────────────────────────────
   const openReturn = s => {
-    if (!isDemo && !returnsReady) return toast.warn('Run supabase-stock-phase2.sql in Supabase first (it adds returns and refunds).')
-    if (!isDemo && !isOnline()) return toast.error('Go online to record a return.')
+    if (!isDemo && !returnsReady) return toast.warn(L.tr('Run supabase-stock-phase2.sql in Supabase first (it adds returns and refunds).'))
+    if (!isDemo && !isOnline()) return toast.error(L.tr('Go online to record a return.'))
     if (!(s.items || []).some(i => i.productId && returnableQty(s, i, returns) > 0)) {
-      return toast.info('Everything in this sale has already been returned.')
+      return toast.info(L.tr('Everything in this sale has already been returned.'))
     }
     setRetSale(s); setRetQty({}); setRetMethod('cash'); setRetRefund(''); setRetTouched(false); setRetRestock(true); setRetReason('')
   }
@@ -373,8 +373,8 @@ export default function Sales({ products, setProducts, variants, setVariants, se
   // ── Return: save ───────────────────────────────────────────────────────────
   const saveReturn = async () => {
     const lines = retLines.filter(l => l.qty > 0)
-    if (!lines.length) return toast.error('Enter how many units are coming back.')
-    if (!isDemo && !isOnline()) return toast.error('Go online to record a return.')
+    if (!lines.length) return toast.error(L.tr('Enter how many units are coming back.'))
+    if (!isDemo && !isOnline()) return toast.error(L.tr('Go online to record a return.'))
 
     // Share the refund between the lines in proportion to their value
     const weights = lines.map(l => l.qty * (l.item.unitPrice || 0))
@@ -410,14 +410,14 @@ export default function Sales({ products, setProducts, variants, setVariants, se
             productId: r.productId, variantId: r.variantId, delta: r.qty, type: 'return',
             reason: `Return from ${retSale.customerName}`, refId: isDemo ? null : retSale.id, unitCost: r.unitCost,
           })), stockCtx())
-          if (res.skipped.length) toast.warn('Some units could not be put back on a type. Use Products → Stock → Adjust.')
+          if (res.skipped.length) toast.warn(L.tr('Some units could not be put back on a type. Use Products → Stock → Adjust.'))
         } catch (e) {
-          toast.warn('Return saved, but stock was not updated (' + e.message + '). Use Products → Stock → Adjust.')
+          toast.warn(L.tr('Return saved, but stock was not updated ({msg}). Use Products → Stock → Adjust.', { msg: e.message }))
         }
       }
-      toast.success(retAmount > 0 ? `Return saved — refund ${cur(retAmount)}.` : 'Return saved.')
+      toast.success(retAmount > 0 ? L.tr('Return saved — refund {amount}.', { amount: cur(retAmount) }) : L.tr('Return saved.'))
       setRetSale(null)
-    } catch (e) { toast.error('Return failed: ' + e.message) }
+    } catch (e) { toast.error(L.tr('Return failed: {msg}', { msg: e.message })) }
     setSaving(false)
   }
 
@@ -545,7 +545,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
                   <span className="mono" style={{ fontWeight:600, color:T.textPrimary }}>{cur(s.totalAmount)}</span>
                   {(s.items || []).length > 0 && (
                     <div style={{ fontSize:10, marginTop:2, fontWeight:600, whiteSpace:'nowrap', color: pf.profit >= 0 ? GRN : RED }}>
-                      {pf.estimated ? '≈ ' : ''}Profit {cur(pf.profit)} · {pf.margin.toFixed(0)}%
+                      {pf.estimated ? '≈ ' : ''}{L.tr('Profit')} {cur(pf.profit)} · {pf.margin.toFixed(0)}%
                     </div>
                   )}
                 </div>
@@ -568,7 +568,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
             <div style={{ display:'flex', flexDirection:'column', gap:3, alignItems:'flex-start' }}>
               {s.status==='Paid' ? <Badge color={GRN}>✅ {L.paid}</Badge> : s.status==='Partial' ? <Badge color={AMB}>{L.partial}</Badge> : <Badge color={RED}>{L.unpaid}</Badge>}
               {(returns || []).some(r => r.saleId === s.id) && (
-                <Badge color={BLU}>↩ Returned {cur((returns || []).filter(r => r.saleId === s.id).reduce((a, r) => a + r.refundAmount, 0))}</Badge>
+                <Badge color={BLU}>{L.tr('↩ Returned')} {cur((returns || []).filter(r => r.saleId === s.id).reduce((a, r) => a + r.refundAmount, 0))}</Badge>
               )}
             </div>,
             <div style={{ display:'flex', flexDirection:'column', gap:5, alignItems:'flex-start' }}>
@@ -584,7 +584,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
                 style={{ opacity: isEditable(s) ? 1 : 0.38, cursor: isEditable(s) ? 'pointer' : 'not-allowed' }}>
                 {isEditable(s) ? 'Delete' : '🔒 Locked'}
               </Btn>
-              {(s.items || []).some(i => i.productId) && <Btn small outline color={BLU} onClick={() => openReturn(s)}>↩ Return</Btn>}
+              {(s.items || []).some(i => i.productId) && <Btn small outline color={BLU} onClick={() => openReturn(s)}>{L.tr('↩ Return')}</Btn>}
               {s.status !== 'Paid' && <Btn small color={GRN} icon="check" onClick={() => markPaid(s.id)}>{L.markPaid}</Btn>}
             </div>,
           ])}
@@ -622,23 +622,23 @@ export default function Sales({ products, setProducts, variants, setVariants, se
                   {products.map(p => {
                     const st = stockOf(p, variants)
                     const n  = variantsOf(variants, p.id).length
-                    return <option key={p.id} value={p.id} disabled={st<=0 && p.id !== item.productId}>{p.name} — Stock: {st}{n ? ` (${n} types)` : ''}{st<=0?' (OUT)':''}</option>
+                    return <option key={p.id} value={p.id} disabled={st<=0 && p.id !== item.productId}>{p.name} — {L.tr('Stock')}: {st}{n ? ` (${n} ${L.tr('types')})` : ''}{st<=0 ? ` (${L.tr('OUT')})` : ''}</option>
                   })}
                 </select>
               </div>
               <div style={{ display:'grid', gridTemplateColumns:'1fr 80px 80px 32px', gap:6, alignItems:'flex-end' }}>
                 <div>
-                  <label style={{ fontSize:10, color:T.textMuted, display:'block', marginBottom:2, fontWeight:600, textTransform:'uppercase' }}>{hasTypes(variants, item.productId) ? 'Type *' : 'Variant'}</label>
+                  <label style={{ fontSize:10, color:T.textMuted, display:'block', marginBottom:2, fontWeight:600, textTransform:'uppercase' }}>{hasTypes(variants, item.productId) ? L.tr('Type *') : L.tr('Variant')}</label>
                   {hasTypes(variants, item.productId) ? (
                     <select value={item.variantId||''} onChange={e => updItem(idx,'variantId',e.target.value)} style={{ fontSize:12, padding:'6px 8px' }}>
-                      <option value="">Choose type…</option>
+                      <option value="">{L.tr('Choose type…')}</option>
                       {variantsOf(variants, item.productId).map(v => {
                         const left = availableFor(item.productId, v.id)
-                        return <option key={v.id} value={v.id} disabled={left<=0 && v.id !== item.variantId}>{v.name} — {left} left</option>
+                        return <option key={v.id} value={v.id} disabled={left<=0 && v.id !== item.variantId}>{v.name} — {left} {L.tr('left')}</option>
                       })}
                     </select>
                   ) : (
-                    <input value={item.variant||''} onChange={e => updItem(idx,'variant',e.target.value)} placeholder="Size, colour..." style={{ fontSize:12, padding:'6px 8px' }} />
+                    <input value={item.variant||''} onChange={e => updItem(idx,'variant',e.target.value)} placeholder={L.tr('Size, colour...')} style={{ fontSize:12, padding:'6px 8px' }} />
                   )}
                 </div>
                 <div>
@@ -803,9 +803,9 @@ export default function Sales({ products, setProducts, variants, setVariants, se
       {/* ── Daily Cash Recording Modal ── */}
       {/* ── Return / refund modal ── */}
       {retSale && (
-        <Modal title={`↩ Return — ${retSale.customerName}`} onClose={() => setRetSale(null)} wide T={T}>
+        <Modal title={L.tr('↩ Return — {name}', { name: retSale.customerName })} onClose={() => setRetSale(null)} wide T={T}>
           <p style={{ fontSize:12, color:T.textMuted, lineHeight:1.6, marginBottom:12 }}>
-            Choose the units the customer is bringing back. The original sale stays as it was; the refund is recorded separately.
+            {L.tr('Choose the units the customer is bringing back. The original sale stays as it was; the refund is recorded separately.')}
           </p>
 
           {retLines.map(l => (
@@ -816,7 +816,7 @@ export default function Sales({ products, setProducts, variants, setVariants, se
                   {l.item.productName}{l.item.variant ? ` · ${l.item.variant}` : ''}
                 </div>
                 <div style={{ fontSize:11, color:T.textMuted }}>
-                  {cur(l.item.unitPrice)} each · {l.max === 0 ? 'all returned' : `up to ${l.max} can come back`}
+                  {cur(l.item.unitPrice)} {L.tr('each')} · {l.max === 0 ? L.tr('all returned') : L.tr('up to {n} can come back', { n: l.max })}
                 </div>
               </div>
               <input type="number" inputMode="numeric" min="0" max={l.max} disabled={l.max === 0}
@@ -827,42 +827,41 @@ export default function Sales({ products, setProducts, variants, setVariants, se
           ))}
 
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, marginTop:14 }} className="g2">
-            <Lbl label="Refund amount" T={T}>
+            <Lbl label={L.tr('Refund amount')} T={T}>
               <input type="number" min="0" value={retTouched ? retRefund : (retAuto || '')} placeholder="0"
                 onChange={e => { setRetTouched(true); setRetRefund(e.target.value) }} />
             </Lbl>
-            <Lbl label="Refund paid by" T={T}>
+            <Lbl label={L.tr('Refund paid by')} T={T}>
               <select value={retMethod} onChange={e => setRetMethod(e.target.value)}>
-                <option value="cash">💵 Cash</option>
-                <option value="transfer">📲 Transfer</option>
-                <option value="none">No money back (credit)</option>
+                <option value="cash">{L.tr('💵 Cash')}</option>
+                <option value="transfer">{L.tr('📲 Transfer')}</option>
+                <option value="none">{L.tr('No money back (credit)')}</option>
               </select>
             </Lbl>
           </div>
 
           <label style={{ display:'flex', alignItems:'center', gap:8, fontSize:13, color:T.textPrimary, margin:'14px 0 4px', cursor:'pointer' }}>
             <input type="checkbox" checked={retRestock} onChange={e => setRetRestock(e.target.checked)} style={{ width:18, height:18, accentColor:T.accent }} />
-            Put the units back in stock
+            {L.tr('Put the units back in stock')}
           </label>
           <div style={{ fontSize:11, color:T.textMuted, marginBottom:12, paddingLeft:26 }}>
-            Untick this for damaged items — they are not added back, and their cost stays a loss.
+            {L.tr('Untick this for damaged items — they are not added back, and their cost stays a loss.')}
           </div>
 
-          <Lbl label="Reason (optional)" T={T}>
-            <input value={retReason} onChange={e => setRetReason(e.target.value)} placeholder="e.g. wrong size" />
+          <Lbl label={L.tr('Reason (optional)')} T={T}>
+            <input value={retReason} onChange={e => setRetReason(e.target.value)} placeholder={L.tr('e.g. wrong size')} />
           </Lbl>
 
           {retSale.balance > 0 && (
             <div style={{ fontSize:11, color:AMB, background:AMB+'12', border:`1px solid ${AMB}33`, borderRadius:8, padding:'8px 12px', marginTop:12, lineHeight:1.5 }}>
-              This customer still owes {cur(retSale.balance)} on this sale. A refund here does not change that balance —
-              if they should owe less, adjust it in Lend / Borrow.
+              {L.tr('This customer still owes {amount} on this sale. A refund here does not change that balance — if they should owe less, adjust it in Lend / Borrow.', { amount: cur(retSale.balance) })}
             </div>
           )}
 
           <div style={{ display:'flex', gap:10, marginTop:18, justifyContent:'flex-end' }}>
-            <Btn outline color={T.textSecondary} onClick={() => setRetSale(null)}>Cancel</Btn>
+            <Btn outline color={T.textSecondary} onClick={() => setRetSale(null)}>{L.tr('Cancel')}</Btn>
             <Btn onClick={saveReturn} disabled={saving || retLines.every(l => l.qty === 0)}>
-              {saving ? 'Saving…' : `Save return${retAmount > 0 ? ` · refund ${cur(retAmount)}` : ''}`}
+              {saving ? L.tr('Saving…') : (retAmount > 0 ? L.tr('Save return · refund {amount}', { amount: cur(retAmount) }) : L.tr('Save return'))}
             </Btn>
           </div>
         </Modal>

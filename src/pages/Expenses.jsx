@@ -98,7 +98,7 @@ export default function Expenses({ expenses, setExpenses, products, setProducts,
     if (!form.desc)   return toast.error('Description is required.')
     if (!form.amount) return toast.error('Amount is required.')
     if (isRestocking && !form.restockProductId) return toast.error('Select a product to restock.')
-    if (isRestocking && typed && !form.restockVariantId) return toast.error('Choose which type you are restocking.')
+    if (isRestocking && typed && !form.restockVariantId) return toast.error(L.tr('Choose which type you are restocking.'))
     setSaving(true)
     try {
       const payload = { description: form.desc, category: form.category, amount: +form.amount, date: form.date, notes: form.notes }
@@ -107,7 +107,7 @@ export default function Expenses({ expenses, setExpenses, products, setProducts,
         created = demoApi.expenses.create(payload)
       } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
         created = await saveOffline('expenses', { ...payload, userId })
-        toast.info('📡 Offline — expense saved on this phone and will sync when reconnected.')
+        toast.info(L.tr('📡 Offline — expense saved on this phone and will sync when reconnected.'))
       } else {
         created = await apiExpenses.create(payload, userId)
       }
@@ -136,7 +136,7 @@ export default function Expenses({ expenses, setExpenses, products, setProducts,
             }
           }
         } catch (e) {
-          toast.warn('Expense saved, but stock was not updated (' + e.message + '). Use Products → Stock → Adjust.')
+          toast.warn(L.tr('Expense saved, but stock was not updated ({msg}). Use Products → Stock → Adjust.', { msg: e.message }))
         }
       }
       setExpenses(es => [created, ...es])
@@ -230,9 +230,9 @@ export default function Expenses({ expenses, setExpenses, products, setProducts,
                 <>
                   {typed && (
                     <div style={{ marginTop:12 }}>
-                      <Lbl label="Type *" T={T}>
+                      <Lbl label={L.tr('Type *')} T={T}>
                         <select value={form.restockVariantId} onChange={e => selectRestockVariant(e.target.value)} style={{ fontSize:13 }}>
-                          <option value="">-- Choose type --</option>
+                          <option value="">{L.tr('-- Choose type --')}</option>
                           {variantsOf(variants, selectedProduct.id).map(v => (
                             <option key={v.id} value={v.id}>{v.name} — {v.stock} in stock</option>
                           ))}
@@ -241,14 +241,14 @@ export default function Expenses({ expenses, setExpenses, products, setProducts,
                     </div>
                   )}
                   <div style={{ display:'flex', gap:8, marginTop:12, marginBottom:14 }}>
-                    <InfoTile label="In Stock"   value={currentStock}      color={currentStock > 5 ? GRN : currentStock > 0 ? AMB : RED} T={T} />
-                    <InfoTile label="Buy Price"  value={cur(prices.buy)}   color={AMB} T={T} />
-                    <InfoTile label="Sell Price" value={cur(prices.sell)}  color={GRN} T={T} />
+                    <InfoTile label={L.tr('In Stock')}   value={currentStock}      color={currentStock > 5 ? GRN : currentStock > 0 ? AMB : RED} T={T} />
+                    <InfoTile label={L.tr('Buy Price')}  value={cur(prices.buy)}   color={AMB} T={T} />
+                    <InfoTile label={L.tr('Sell Price')} value={cur(prices.sell)}  color={GRN} T={T} />
                   </div>
 
                   {!ready && (
                     <div style={{ fontSize:12, color:T.textMuted, textAlign:'center', padding:'4px 0 6px' }}>
-                      Choose a type to continue.
+                      {L.tr('Choose a type to continue.')}
                     </div>
                   )}
                   {ready && (<>
@@ -285,16 +285,17 @@ export default function Expenses({ expenses, setExpenses, products, setProducts,
                   </div>
 
                   <div style={{ marginTop:12 }}>
-                    <Lbl label="Bought from (optional)" T={T}>
-                      <input list="rt-suppliers" value={form.restockSupplier} maxLength={80} placeholder="Supplier or shop name"
+                    <Lbl label={L.tr('Bought from (optional)')} T={T}>
+                      <input list="rt-suppliers" value={form.restockSupplier} maxLength={80} placeholder={L.tr('Supplier or shop name')}
                         onChange={e => setForm(f => ({ ...f, restockSupplier: e.target.value }))} />
                       <datalist id="rt-suppliers">{suppliers.map(s => <option key={s} value={s} />)}</datalist>
                     </Lbl>
                   </div>
                   {+form.restockUnitPrice > 0 && +form.restockUnitPrice !== prices.buy && (
                     <div style={{ fontSize:11, color:AMB, marginTop:10, lineHeight:1.5 }}>
-                      Buy price{selectedVariant ? ` for ${selectedVariant.name}` : ''} will update from {cur(prices.buy)} to {cur(+form.restockUnitPrice)} —
-                      new sales use it to work out profit.
+                      {selectedVariant
+                        ? L.tr('Buy price for {name} will update from {from} to {to} — new sales use it to work out profit.', { name: selectedVariant.name, from: cur(prices.buy), to: cur(+form.restockUnitPrice) })
+                        : L.tr('Buy price will update from {from} to {to} — new sales use it to work out profit.', { from: cur(prices.buy), to: cur(+form.restockUnitPrice) })}
                     </div>
                   )}
 
